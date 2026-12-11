@@ -6,12 +6,12 @@ set -eu
 BACKUP_DIR=/backups
 
 # 职责单一：只做备份。executions 分区维护已迁至应用内后台任务
-#（internal/platform/logging/partition.go，随 hify 服务每日执行，dev 同样生效）。
+#（internal/platform/logging/partition.go，随 backend 服务每日执行，dev 同样生效）。
 
-pg_dump -h postgres -U "${POSTGRES_USER}" -d hify -Fc \
-  -f "${BACKUP_DIR}/hify_$(date +%F_%H%M%S).dump"
+pg_dump -h postgres -U "${POSTGRES_USER}" -d murmur -Fc \
+  -f "${BACKUP_DIR}/murmur_$(date +%F_%H%M%S).dump"
 
 # 保留 14 天（CLAUDE.md：PG 每日备份保留 7-14 天）
-find "${BACKUP_DIR}" -name 'hify_*.dump' -mtime +14 -delete
+find "${BACKUP_DIR}" -name 'murmur_*.dump' -mtime +14 -delete
 
 echo "[$(date '+%F %T')] backup done"

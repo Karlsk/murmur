@@ -1,7 +1,7 @@
-# Hify 单机 Docker Compose —— 对应 CLAUDE.md《部署架构》：
-# 4 常驻容器（nginx/hify/postgres/redis）+ 1 定时容器（backup）；仅 nginx 暴露 80/443。
+# Murmuration (murmur) 单机 Docker Compose —— 对应 CLAUDE.md《部署架构》：
+# 4 常驻容器（nginx/backend/postgres/redis）+ 1 一次性迁移容器（migrate）+ 1 定时容器（backup）；仅 nginx 暴露 80/443。
 # 配置在 deploy/.env（cp deploy/.env.example deploy/.env）；容器网络内地址由本文件显式注入。
-name: hify
+name: murmur
 
 services:
   # 入口网关 = 前端镜像：TLS 终结 / 静态 / 反代 / SSE 透传
@@ -9,48 +9,51 @@ services:
     build:
       context: ..
       dockerfile: deploy/frontend/Dockerfile
-    image: hify-web:latest
+    image: murmur-web:latest
     ports:
       - "80:80"
       - "443:443"
     volumes:
       - ./certs:/etc/nginx/certs:ro
     depends_on:
-      - hify
+      - backend
     restart: always
     mem_limit: 128m
     ulimits:
       nofile: 65535
     networks:
-      - hify
+      - murmur
 
-  # 一次性迁移服务：应用表结构演进（goose）后退出；hify 依赖其完成
+  # 一次性迁移服务：应用表结构演进（goose）后退出；backend 依赖其完成
   migrate:
-    image: hify-backend:latest
-    command: ["/app/murmur", "migrate", "up"]
+    build:
+      context: ..
+      dockerfile: deploy/backend/Dockerfile
+    image: murmur-backend:latest
+    command: ["migrate", "up"]
     env_file:
       - .env
     environment:
-      PG_DSN: "host=postgres user=${POSTGRES_USER} password=${POSTGRES_PASSWORD} dbname=hify port=5432 sslmode=disable"
+      PG_DSN: "host=postgres user=${POSTGRES_USER} password=${POSTGRES_PASSWORD} dbname=murmur port=5432 sslmode=disable"
     depends_on:
       postgres:
         condition: service_healthy
     restart: "no"
     networks:
-      - hify
+      - murmur
 
   # 唯一业务进程；非 root；/health 探活
-  hify:
+  backend:
     build:
       context: ..
       dockerfile: deploy/backend/Dockerfile
-    image: hify-backend:latest
+    image: murmur-backend:latest
     env_file:
       - .env
     environment:
       SERVER_PORT: "8080"
       # 容器网络内地址（覆盖 .env 里的 host=localhost 本地开发值）
-      PG_DSN: "host=postgres user=${POSTGRES_USER} password=${POSTGRES_PASSWORD} dbname=hify port=5432 sslmode=disable"
+      PG_DSN: "host=postgres user=${POSTGRES_USER} password=${POSTGRES_PASSWORD} dbname=murmur port=5432 sslmode=disable"
       REDIS_ADDR: "redis:6379"
     volumes:
       - logs:/app/logs
@@ -66,14 +69,14 @@ services:
     ulimits:
       nofile: 65535
     networks:
-      - hify
+      - murmur
 
   postgres:
     image: pgvector/pgvector:pg17
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: hify
+      POSTGRES_DB: murmur
     command:
       - postgres
       - -c
@@ -83,7 +86,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d hify"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d murmur"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -92,7 +95,7 @@ services:
     ulimits:
       nofile: 65535
     networks:
-      - hify
+      - murmur
 
   redis:
     image: redis:7-alpine
@@ -110,7 +113,7 @@ services:
     ulimits:
       nofile: 65535
     networks:
-      - hify
+      - murmur
 
   # 每日 02:00 pg_dump → backups 卷，保留 14 天（deploy/backup/backup.sh）
   backup:
@@ -133,10 +136,10 @@ services:
     ulimits:
       nofile: 65535
     networks:
-      - hify
+      - murmur
 
 networks:
-  hify:
+  murmur:
     driver: bridge
 
 volumes:

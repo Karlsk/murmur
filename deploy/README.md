@@ -1,11 +1,11 @@
-# Hify 单机 Docker Compose 部署（deploy/）
+# Murmuration (murmur) 单机 Docker Compose 部署（deploy/）
 
 对应 CLAUDE.md《部署架构》：4 个常驻容器 + 1 个定时容器，2C4G 预算内；唯一对外暴露 nginx 443。
 
 ```
 浏览器 ──HTTPS :443──▶ nginx（前端镜像：TLS/静态/反代/SSE 透传）
-                         │ /api/* ──▶ hify:8080（唯一业务进程，非 root）
-hify ──▶ postgres(pgvector/pg17) / redis(7, AOF) / 外部 LLM（SSE/NDJSON）
+                         │ /api/* ──▶ backend:8080（唯一业务进程，非 root）
+backend ──▶ postgres(pgvector/pg17) / redis(7, AOF) / 外部 LLM（SSE/NDJSON）
 backup 容器（每日 02:00 cron）──▶ pg_dump ──▶ backups 卷（保留 14 天）
 ```
 
@@ -57,5 +57,5 @@ make stop ENV=prod                      # 停止
 ## 说明
 
 - 容器网络内 PG/Redis 地址由 compose 显式注入（`host=postgres` / `redis:6379`），与根目录本地开发 `.env`（host=localhost）互不干扰。
-- 资源上限按 2C4G：nginx 128m / hify 1g / postgres 768m / redis 256m / backup 100m；全部 `restart: always` + `ulimit nofile 65535`。
-- 表结构演进走 migrations（goose/golang-migrate），暂未接入容器启动流程，后续任务补迁移入口。
+- 资源上限按 2C4G：nginx 128m / backend 1g / postgres 768m / redis 256m / backup 100m；全部 `restart: always` + `ulimit nofile 65535`。
+- 表结构演进走 migrations（goose），已由 `migrate` 一次性容器在 `backend` 启动前自动执行。
