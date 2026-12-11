@@ -13,4 +13,4 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 EXPOSE 80 443
 # 静态探测：/healthz 由 nginx 自身返回（nginx.conf 内 location = /healthz）
 HEALTHCHECK --interval=15s --timeout=3s --retries=5 \
-  CMD wget -qO- http://localhost/healthz >/dev/null || exit 1
+  CMD wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1
