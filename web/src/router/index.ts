@@ -130,7 +130,7 @@ router.beforeEach(async (to) => {
 })
 
 router.afterEach((to) => {
-  document.title = `${to.meta.title} · Hify`
+  document.title = `${to.meta.title} · Murmuration`
 })
 
 export default router

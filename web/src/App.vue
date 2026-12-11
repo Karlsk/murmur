@@ -7,9 +7,9 @@
       :class="{ 'app__aside--collapsed': collapsed }"
     >
       <div class="app__brand">
-        <div class="app__logo">H</div>
+        <div class="app__logo">M</div>
         <div v-show="!collapsed" class="app__brand-text">
-          <span class="app__name">Hify</span>
+          <span class="app__name">Murmuration</span>
           <span class="app__tagline">AI Agent Platform</span>
         </div>
       </div>
@@ -155,7 +155,7 @@ async function onUserCommand(command: string): Promise<void> {
   transition: width var(--hf-duration-slow) var(--hf-ease-out);
 }
 
-/* 品牌区：渐变方块 + 渐变文字 "Hify" + 副标题 */
+/* 品牌区：渐变方块 + 渐变文字 "Murmuration" + 副标题 */
 .app__brand {
   display: flex;
   align-items: center;

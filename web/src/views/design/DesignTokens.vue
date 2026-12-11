@@ -3,7 +3,7 @@
     <!-- 页头 -->
     <header class="dt__header">
       <div>
-        <h1 class="dt__title">Hify 设计系统</h1>
+        <h1 class="dt__title">Murmuration 设计系统</h1>
         <p class="dt__subtitle">
           浅底 + 科技感点缀 · token 预览与验收页 · 规范见
           <code>docs/design/design-system.md</code>
@@ -233,10 +233,10 @@
       <h2 class="dt__section-title">字体</h2>
       <div v-for="f in fontSizes" :key="f.token" class="dt__font-row">
         <code class="dt__font-token">{{ f.token }}</code>
-        <span :style="{ fontSize: `var(${f.token})` }">Hify AI Agent 开发平台</span>
+        <span :style="{ fontSize: `var(${f.token})` }">Murmuration AI Agent 开发平台</span>
       </div>
       <div class="dt__font-mono">
-        <code>sk-hify-••••••••</code>
+        <code>sk-murmur-••••••••</code>
         <code>tokens: 1,024 / 4,096</code>
         <code>TTFT 358ms</code>
       </div>

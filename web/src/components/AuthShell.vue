@@ -4,8 +4,8 @@
   <div class="auth">
     <aside v-if="!isCompact" class="auth__brand">
       <div class="auth__brand-block">
-        <div class="auth__logo">H</div>
-        <div class="auth__name">Hify</div>
+        <div class="auth__logo">M</div>
+        <div class="auth__name">Murmuration</div>
         <div class="auth__tagline">AI Agent Platform</div>
       </div>
       <div class="auth__version">v{{ appVersion }}</div>

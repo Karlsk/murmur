@@ -2,7 +2,7 @@
   <!-- 登录页（bare 布局，App.vue 不渲染 chrome）。凭据错误 401 由拦截器弹；
        成功按 redirect 回跳（仅接受站内路径，防 open-redirect）。 -->
   <AuthShell>
-    <h1 class="auth-title">登录 Hify</h1>
+    <h1 class="auth-title">登录 Murmuration</h1>
     <p class="auth-sub">内部工具，使用账号密码登录</p>
     <el-form
       ref="formRef"

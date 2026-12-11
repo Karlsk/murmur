@@ -2,7 +2,7 @@
   <!-- 注册页（bare 布局）。注册成功即自动登录进系统（已确认的交互）；
        409 用户名已存在由拦截器弹、表单保持。 -->
   <AuthShell>
-    <h1 class="auth-title">注册 Hify 账号</h1>
+    <h1 class="auth-title">注册 Murmuration 账号</h1>
     <p class="auth-sub">内部工具开放注册，用户名唯一</p>
     <el-form
       ref="formRef"
