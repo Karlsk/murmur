@@ -1,52 +1,55 @@
 # CLAUDE.md
 
-本文件是 Hify 的项目规范与 Claude Code 工作指南的唯一事实源。
+本文件是 **Murmuration**（对外全称 Murmuration，CLI / Go module 缩写 `murmur`，原 Hify）的项目规范与编码工作指南的唯一事实源；`AGENTS.md` 与本文件保持全量同步。群体智能运维三期融合架构总纲见 [docs/design/swarm-architecture-adr.md](docs/design/swarm-architecture-adr.md)。
 
 ## 项目概述
 
 ### 产品定位
 
-Hify 是简化版 Dify 的 AI Agent 开发平台。约束（一切决策的前提）：
+Murmuration（原 Hify）从简化版 Dify AI Agent 平台演进为面向企业私有化单租户部署的**群体智能运维平台（Swarm AIOps）**——实现“中心多专家 Agent +（二期）网络设备分布式 Agent”的自组织、协同认知、协同决策、全链路可审计、结果可信闭环。约束（一切决策的前提）：
 
 - 一个人开发，好维护优先，不追求大厂级架构
-- 本地部署（Docker Compose 单机），面向 20-50 人团队内部使用
-- 峰值 3-5 QPS，主要压力在流式 SSE 对话；瓶颈在 LLM 长连接，不在算力；单实例 2C4G 足够
+- 中心侧本地部署（Docker Compose 单机），面向 20-50 人团队内部使用（二期按需在网元侧部署轻量静态 Go 二进制 `cmd/edge-agent`）
+- 峰值 3-5 QPS，主要压力在流式 SSE 对话与群智运行流；瓶颈在 LLM 长连接，不在算力；单实例 2C4G 足够
 
 ### 做什么
 
-**核心功能：**
+**核心功能（已交付基座 + 一期群智核心）：**
 
 - 多模型提供商管理：OpenAI / Claude / Gemini / Ollama 统一接入，API Key 加密存储
-- Agent 创建与配置：选模型、绑 MCP 工具、设系统提示词
-- 对话引擎：SSE 流式响应、多轮对话、上下文管理
-- MCP 工具接入：Agent 通过 MCP 协议调用外部工具——区别于聊天机器人的关键能力
-- 管理控制台：模型管理、Agent 配置、对话界面；带最简登录门槛
+- 统一一等公民 Agent 与专家库：选模型、绑 MCP / `task` Workflow 工具与 Skill、设系统提示词与角色（`coordinator | specialist | reviewer | edge_device`）
+- 对话引擎与全链路轨迹：SSE 流式响应、多轮上下文、ReAct 工具循环（`platform/reactloop`）、`/chat` 轨迹透视
+- MCP 工具接入与 Skill 渐进披露：Agent 通过 MCP / `task` 型 Workflow 虚拟工具调用外部能力，按需加载 `SKILL.md`
+- 群体智能协同内核（`swarm-phase1`）：SwarmTeam 战队、共享认知黑板、受控自组织协查（`request_assist`）、交叉复核与独立评审制衡、HITL 人工审批门禁
+- 云边分布式群智（`swarm-phase2-edge`）：`pkg/swarmproto` 纯协议包、`internal/edge` 双向 mTLS 网关、轻量设备端 `cmd/edge-agent`、Ed25519 能力令牌与死人开关自动回滚
+- 管理控制台：模型管理、Agent/专家库、Skill/护栏、工作流画布、战队工作台、审批审计、对话界面；带最简登录门槛
 
-**降级做（做，但砍到最小）：**
+**降级做与演进闭环：**
 
 - 知识库 + RAG：一期只支持 TXT / MD 纯文本文档，递归分割分块（段落→句子→硬截三级降级，MD 围栏原子保护），pgvector 向量召回（建表即建 HNSW 索引）
-- 简版工作流：JSON 配置，线性 + 条件分支
+- 工作流（`workflow` + `workflow-alignment`）：后端契约为 JSON 配置，支持线性、条件分支、嵌套子流、ReAct 节点；后期闭环补齐 `transform` / `foreach` / `parallel` / `HITL` 挂起恢复，并提供默认关闭、按需授权的无网只读代码分析沙箱 Tool（`sandbox_analyze`）
 
 **护栏与可观测：**
 
+- 安全护栏与证据机制（`guardrail`）：权限组、最小权限白名单、默认只读锁（`STRICT_READ_ONLY`）、高危参数正则黑名单、短时只读缓存与全网同构不可变 `Evidence` 落盘
 - 运行日志：每次调用的输入 / 输出 / 工具调用链 / token / 耗时，排障唯一线索
 - LLM 成本护栏：每用户限流 + 每日预算熔断（防超支，头号风险项）
 
 ### 不做什么
 
 - 可视化拖拽编排：已交付 spec 009 双模式（JSON / 拖拽，用户 2026-09-21 批准；原「不做」项，后端契约仍为 JSON 配置不变）
-- 不做多租户 / 权限体系（只保留最简登录）
+- 不做多租户 / 重型 RBAC 权限体系（保持单租户最简登录）
 - 不做插件市场、计费系统、微调、标注
-- 不做 WebApp 发布、嵌入组件（控制台对话界面是唯一用户入口）
-- 不做多种部署形态（仅 Docker Compose 本地部署）
+- 不做 WebApp 发布、嵌入组件（控制台是唯一用户入口）
+- 中心不做 K8s / 多集群等重型部署形态（中心仅 Docker Compose 单机部署；二期允许网元侧运行零 CGO 单静态二进制 `cmd/edge-agent`）
 
 ### 技术栈
 
 - **后端**：Go 1.26 + Gin；GORM（CRUD）+ pgvector（向量召回走 `db.Raw` 原生 SQL）
 - **数据**：PostgreSQL 17 + Redis 7.x；
-- **AI 生态**：cloudwego/eino（多模型统一接入）
-- **前端**：Vue 3 + TypeScript + Element Plus，Vite 构建；流式聊天 UI 无现成组件，SSE 渲染层手写
-- **部署形态**：Docker Compose 单机，Go 单二进制 + alpine 镜像；PG 使用 `pgvector/pgvector:pg17` 镜像
+- **AI 生态**：cloudwego/eino（多模型统一接入）、MCP Go SDK
+- **前端**：Vue 3 + TypeScript + Element Plus + Vue Flow，Vite 构建；流式聊天与群智工作台 SSE 渲染层手写
+- **部署形态**：中心 Docker Compose 单机（Go 单二进制 `/app/murmur` + alpine 镜像；PG 使用 `pgvector/pgvector:pg17` 镜像）；二期设备端 `cmd/edge-agent` 交叉编译静态 Go 二进制（零 CGO）
 
 ### 部署与运维预期
 
@@ -65,7 +68,7 @@ Hify 是简化版 Dify 的 AI Agent 开发平台。约束（一切决策的前�
 
 ## 代码组织规范
 
-模块化单体，按业务域组织（domain-first）：每个业务域一个模块；模块的公开面有两个——跨模块调用走 `api` 包，HTTP 流量走 `handler` 路由；业务代码全部放 `internal/`（编译器禁止外部仓库引用）。对话引擎（chat）是未来的候选独立服务，必须始终保持可拆出状态。
+模块化单体，按业务域组织（domain-first）：每个业务域一个模块；模块的公开面有两个——跨模块调用走 `api` 包，HTTP 流量走 `handler` 路由；业务代码全部放 `internal/`（编译器禁止外部仓库引用；唯一允许的顶层共享包是二期云边共享纯协议包 `pkg/swarmproto/`，仅依赖 Go 标准库）。对话引擎（chat）是未来的候选独立服务，必须始终保持可拆出状态。
 
 > **基础 Go 编码风格**（格式、命名、错误处理、并发、日志 20 条核心）遵循全局规则 [~/.claude/rules/golang/coding-style.md](../../../../.claude/rules/golang/coding-style.md)。本节以下为 Hify 项目专属的代码组织与架构约定；与全局规则冲突时，以本节为准。
 
@@ -86,21 +89,31 @@ Hify 是简化版 Dify 的 AI Agent 开发平台。约束（一切决策的前�
 ### 包结构
 
 ```
-cmd/murmur/main.go            # 入口：加载配置 + 调 app.Run（~15 行，无装配细节）
+cmd/
+├── murmur/main.go            # 中心入口：加载配置 + 调 app.Run（~15 行，无装配细节）
+└── edge-agent/main.go        # （二期）网络设备端分布式 Agent 静态 Go 二进制入口（零 CGO）
+pkg/
+└── swarmproto/               # （二期）云边共享纯协议包（仅标准库：StreamFrame / AgentCard / EvidenceEnvelope / Ed25519 CapabilityToken）
 internal/
 ├── app/                      # 组合根装配：Run(cfg) 集中所有 DI + gin 引擎/中间件/路由/启动
 ├── provider/                 # 模型提供商：API Key 加密存储、连通性探测、模型列表
-├── agent/                    # Agent 配置：选模型、绑 MCP 工具、系统提示词
-├── chat/                     # 对话引擎：SSE 流式、多轮上下文、工具调用循环
-├── rag/                      # 知识库：TXT/MD 解析、递归分割分块、pgvector 召回
-├── workflow/                 # 简版工作流：JSON 配置、线性 + 条件分支
 ├── mcp/                      # MCP 工具接入
+├── skills/                   # （一期）SKILL.md 技能资产与渐进披露
+├── guardrail/                # （一期）权限组、最小权限白名单、只读锁、高危参数拦截与 Evidence 落盘
+├── edge/                     # （二期）双向 mTLS 云边长连接网关、设备注册表与能力令牌签发
+├── agent/                    # 统一一等公民 Agent：coordinator / specialist / reviewer / edge_device
+├── rag/                      # 知识库：TXT/MD 解析、递归分割分块、pgvector 召回
+├── workflow/                 # 工作流：JSON 配置，线性 / 条件 / 嵌套 / react /（后期）transform / foreach / parallel / HITL
+├── swarm/                    # （一期）群智协同内核：SwarmTeam、共享黑板、受控自组织、评审制衡、HITL 审批与审计
+├── chat/                     # 对话引擎：SSE 流式、多轮上下文、ReAct 工具循环、群智桥接与对话轨迹
 ├── auth/                     # 最简登录
 └── platform/                 # 共享基建：被所有业务域依赖，不依赖任何业务域
     ├── config/               # .env / Docker secrets 加载与校验
     ├── db/                   # PostgreSQL 17 + pgvector 初始化
     ├── redisx/               # Redis 初始化与通用操作
     ├── llm/                  # eino 统一适配：provider 配置 → ChatModel 实例
+    ├── reactloop/            # 统一 ReAct 多轮工具循环内核（chat / workflow react / swarm 共用；一期吸收并发工具/压缩/停滞检测/Hook 链）
+    ├── swarmtypes/           # （一期）全仓群智共享纯数据结构（AgentCard / EvidenceEnvelope / AgentRole / RiskLevel；二期提升/别名导出至 pkg/swarmproto）
     ├── budget/               # 每用户限流 + 每日预算熔断（fail-open + 80% 告警）
     ├── logging/              # slog 结构化日志（stdout + 文件 rotate + SetDefault + trace_id 从 ctx 自动追加）；executions 表归 chat/llm 模块
     ├── errs/                 # 跨业务域通用哨兵错误（gin 无关叶子包，供 respond/handler 用 errors.Is 映射）
@@ -111,11 +124,11 @@ internal/
     ├── page/                 # 统一分页：偏移分页（配置表）+ 游标分页（大列表 keyset，禁 OFFSET）
     ├── timex/                # 统一时间序列化：纯日期 Date（yyyy-MM-dd）；datetime 用 time.Time 默认 RFC 3339
     ├── schema/               # 各模块 api 契约共用响应基类 BaseSchema（id 字符串化 + 双时间戳；纯标准库，与 db mixin 对称）
-    ├── tool/                 # 全局统一工具契约：ToolDef/ToolCall/ToolResult/Source/Registry（纯标准库；MCP 与未来内置工具同一模型，见《统一工具与消息模型》）
+    ├── tool/                 # 全局统一工具契约：ToolDef/ToolCall/ToolResult/Source/Registry（纯标准库；MCP / TaskWorkflow / Skill / Sandbox 同一模型）
     └── cache/                # 配置类缓存管理器：按名 TTL + 写时删 key（Cache-Aside）；全仓库 key 经 redisx.Key 加 hify: 前缀
 web/                          # Vue 3 前端，独立构建（目录结构、设计系统与约定见 web/README.md）
-deploy/                        # Docker Compose 部署：前后端 Dockerfile、nginx 配置、compose、备份脚本（用法见 deploy/README.md）
-migrations/                    # goose/golang-migrate SQL 文件（禁止 GORM AutoMigrate）
+deploy/                       # Docker Compose 部署：前后端 Dockerfile、nginx 配置、compose、备份脚本（用法见 deploy/README.md）
+migrations/                   # goose/golang-migrate SQL 文件（禁止 GORM AutoMigrate；00023-00029 一期、00030-00032 二期、00033-00035 workflow 闭环）
 ```
 
 模块内部统一为四层子包：`api/`（契约层）/ `service/`（业务层）/ `store/`（数据层）/ `handler/`（HTTP 层），详见《模块内部结构》。
@@ -126,45 +139,65 @@ migrations/                    # goose/golang-migrate SQL 文件（禁止 GORM A
 
 ```mermaid
 graph TD
+    chat --> swarm
+    chat --> workflow
     chat --> agent
     chat --> mcp
     chat --> rag
     chat --> provider
-    chat --> workflow
 
-    workflow --> agent
-    workflow --> provider
+    swarm --> agent
+    swarm --> skills
+    swarm --> guardrail
+    swarm --> workflow
+    swarm --> edge
+    swarm --> mcp
+    swarm --> rag
+    swarm --> provider
+
+    workflow --> guardrail
     workflow --> mcp
     workflow --> rag
+    workflow --> provider
+    workflow --> agent
 
     agent --> provider
     agent --> mcp
+    agent --> skills
+    agent --> guardrail
 
+    guardrail --> mcp
     rag --> provider
 
     provider --> platform
     mcp --> platform
+    skills --> platform
+    edge --> platform
 ```
 
-> 图中箭头从依赖方指向被依赖方（A → B 表示 A 依赖 B）。所有业务域都依赖 `platform`，为减少 clutter 图中省略了指向 platform 的箭头（仅保留 provider / mcp 两条用于锚定底座）。箭头清单以下方依赖列表为准。
+> 图中箭头从依赖方指向被依赖方（A → B 表示 A 依赖 B）。所有业务域都依赖 `platform`，为减少 clutter 图中省略了指向 platform 的箭头（仅保留底座模块锚定）。箭头清单以下方依赖列表为准（与 [docs/design/swarm-architecture-adr.md §ADR-10](docs/design/swarm-architecture-adr.md) 保持一致）。
 
 各模块允许的依赖（A → B 表示 A 依赖 B）：
 
 - `provider → platform`
 - `mcp → platform`
-- `agent → provider, mcp, platform`
+- `skills → platform`
+- `edge → platform`（及二期 `pkg/swarmproto`）
+- `guardrail → mcp, platform`
 - `rag → provider, platform`（嵌入模型走 provider）
 - `auth → platform`
-- `chat → workflow, agent, mcp, rag, provider, platform`（对话中可触发工作流执行）
-- `workflow → mcp, rag, provider, agent, platform`（工具节点走 mcp，知识检索节点走 rag）
+- `agent → provider, mcp, skills, guardrail, platform`（**禁止 `agent → workflow`** 以免与 `workflow → agent` 成环；`agent` 绑定 `workflow_id` / `workflow_tool_ids` 与 `knowledge_base_ids` 均经 DB FK RESTRICT + 组合根窄接口校验存在性，不 import `workflow/api` 或 `rag/api`）
+- `workflow → guardrail, mcp, rag, provider, agent, platform`（工具节点走 mcp + guardrail，知识检索节点走 rag）
+- `swarm → agent, skills, guardrail, workflow, edge, mcp, rag, provider, platform`（位于 `chat` 之下、全部领域资产之上）
+- `chat → swarm, workflow, agent, mcp, rag, provider, platform`（对话中可触发工作流或群智协同执行）
 
 规则：
 
-- 依赖只能单向：chat 可以依赖 agent，agent 绝不能反过来依赖 chat。
-- chat 处于依赖图最外层：任何业务域都不得依赖 chat（`main.go` 装配除外）。零被依赖是 chat 将来能整体拆成独立服务的前提。
-- workflow 的 LLM 节点直接走 `platform/llm`，不得为执行节点而依赖 chat（工作流节点是单轮、无 SSE 的，不需要对话引擎的多轮上下文）。
+- 依赖只能单向：chat 可以依赖 swarm / agent，agent 绝不能反过来依赖 swarm 或 chat。
+- chat 处于依赖图最外层：任何业务域都不得依赖 chat（`cmd/murmur/main.go` 装配除外）。零被依赖是 chat 将来能整体拆成独立服务的前提。
+- workflow 的 LLM / react 节点直接走 `platform/llm` 与 `platform/reactloop`，不得为执行节点而依赖 chat 或 swarm。
 - import 方向 = 依赖方向，由 Go 编译器强制：模块只能 import 上方清单中列出的下游模块的 `api` 包；import 上游模块必然构成包导入环、编译直接失败。
-- platform 不依赖任何业务域。
+- platform 不依赖任何业务域；`pkg/swarmproto` 仅依赖 Go 标准库，不依赖任何 `internal/` 包。
 - 跨模块调用一律经目标模块的 `api` 接口、实现由组合根注入，见下节《跨模块调用规则》。`api` 接口 + 组合根注入是将来把 chat 拆成独立服务的接缝：拆分时把注入的实现换成 RPC client，chat 业务代码不动。
 
 ### 跨模块调用规则
@@ -617,7 +650,7 @@ type Profile struct {
 
 ## 部署架构
 
-单机 Docker Compose，**4 个常驻容器 + 1 个定时容器**，2C4G 预算内。唯一对外暴露的是 nginx 的 443；Go、PG、Redis 全部走 compose 内部网络，不暴露端口。
+中心侧单机 Docker Compose（项目名 `murmur`），**4 个常驻容器（`nginx` / `backend` / `postgres` / `redis`）+ 1 个一次性迁移容器（`migrate`）+ 1 个定时备份容器（`backup`）**，2C4G 预算内。唯一对外暴露的是 nginx 的 80/443；Go、PG、Redis 全部走 compose 内部网络，不暴露端口。二期网元设备端运行零 CGO 静态 Go 二进制 `cmd/edge-agent`，主动由内向外经双向 mTLS 连接中心 `internal/edge` 网关。
 
 > 本节描述的部署形态已落地为 [deploy/](deploy/)（docker-compose.yml + 前后端 Dockerfile + nginx.conf + 备份脚本），部署步骤见 deploy/README.md；`make start ENV=prod` / `make stop ENV=prod` 走容器，`ENV=dev` 走本地脚本。
 
@@ -628,15 +661,15 @@ type Profile struct {
 │       │ HTTPS :443                                                             │
 │       ▼                                                                        │
 │  ┌────────────────────────────────────────────────────────────────────────┐   │
-│  │  nginx  (nginx:alpine)  入口网关：TLS / 静态资源 / 反代 / SSE 透传         │   │
+│  │  nginx  (murmur-web)    入口网关：TLS / 静态资源 / 反代 / SSE 透传        │   │
 │  └───────┬───────────────────────┬────────────────────────────────────────┘   │
 │          │ 静态 /assets/*          │ /api/*                                    │
 │          │ (长缓存)                ▼                                            │
 │          │              ┌─────────────────────────┐                           │
-│          │              │  hify  (Go 单二进制)      │   auth / agent / chat /   │
-│          │              │  :8080 唯一业务进程       │   rag / workflow / mcp     │
-│          │              │  platform/llm: bulkhead  │   budget 护栏 / logging    │
-│          │              │  → 熔断 → 超时 → 重试      │                           │
+│          │              │ backend (/app/murmur)   │ auth / provider / mcp /   │
+│          │              │ :8080 唯一业务进程        │ skills / guardrail /      │
+│          │              │ platform/llm: bulkhead  │ agent / rag / workflow /  │
+│          │              │ → 熔断 → 超时 → 重试     │ swarm / chat / edge       │
 │          │              └──────┬─────────────┬────┘                           │
 │          │                     │ GORM        │ go-redis                        │
 │          │                     ▼             ▼                                 │
@@ -646,9 +679,9 @@ type Profile struct {
 │          │              │ HNSW 索引  │  └────────────┘                         │
 │          │              └────────────┘                                        │
 │          │                                                                     │
-│          └──▶ hify ──▶ 外部 LLM：OpenAI / Claude / Gemini / Ollama（SSE/NDJSON）│
+│          └──▶ backend ──▶ 外部 LLM：OpenAI / Claude / Gemini / Ollama（SSE）    │
 │                                                                                │
-│  backup 容器（每日 cron）──▶ pg_dump ──▶ backups 卷（保留 7-14 天）              │
+│  migrate 容器（启动前 goose up） | backup 容器（每日 cron pg_dump 保留 14 天）    │
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -656,10 +689,11 @@ type Profile struct {
 
 | 组件 | 镜像 | 职责 | 不做 |
 |---|---|---|---|
-| **nginx** | `nginx:alpine`（pinned） | ① TLS 终结 ② 服务 Vue 构建产物，`/assets` 长缓存、`index.html` no-cache ③ `/api/*` 反代到 `hify:8080` ④ SSE 透传：`proxy_buffering off` + `X-Accel-Buffering: no` + `proxy_read_timeout 300s`，SSE 路由绝不开 gzip ⑤ 请求体大小限制 | 不做负载均衡（单实例）；不做业务逻辑 |
-| **hify** | 多阶段构建，`golang:1.26-alpine` 编 → `alpine` 跑，非 root，`-ldflags="-s -w"` | ① 全部 API 与业务：auth（最简登录）、provider、agent、chat（SSE 流式）、rag、workflow、mcp ② `platform/llm` 统一 LLM 接入（bulkhead 16/供应商、熔断、三层超时、重试）③ `platform/budget` 每用户限流 + 每日预算熔断（fail-open + 80% 告警）④ `platform/logging` 结构化运行日志 ⑤ `/health` 健康检查（含 PG/Redis 连通性） | 不直接暴露端口；不托管静态文件（交给 nginx） |
-| **postgres** | `pgvector/pgvector:pg17` | ① 唯一事实源：provider / agent / chat / workflow / rag 等关系数据 ② pgvector HNSW 索引，向量召回走原生 SQL（`db.Raw`）③ 表结构演进走 goose/golang-migrate | 不做缓存；不做复杂视图/物化 |
-| **redis** | `redis:7-alpine` | ① 语义缓存（pgvector 相似度命中 → 直接回答案）② 配置类 Cache-Aside（TTL 30min + 写时删 key）③ 限流 / 预算计数器（`INCR` + 过期）④（可选）登录 session；全仓库 key 统一 `hify:` 前缀 | 不做消息队列；不做主从 |
+| **nginx** | `murmur-web:latest`（`nginx:alpine`） | ① TLS 终结 ② 服务 Vue 构建产物，`/assets` 长缓存、`index.html` no-cache ③ `/api/*` 反代到 `backend:8080` ④ SSE 透传：`proxy_buffering off` + `X-Accel-Buffering: no` + `proxy_read_timeout 300s`，SSE 路由绝不开 gzip ⑤ 请求体大小限制 | 不做负载均衡（单实例）；不做业务逻辑 |
+| **backend** | `murmur-backend:latest`（`golang:1.26-alpine` 编 → `alpine` 跑，非 root，`-ldflags="-s -w"`） | ① 全部 API 与业务：auth、provider、mcp、skills、guardrail、agent、rag、workflow、swarm、chat、edge ② `platform/llm` 统一 LLM 接入（bulkhead 16/供应商、熔断、三层超时、重试）③ `platform/budget` 每用户限流 + 每日预算熔断（fail-open + 80% 告警）④ `platform/logging` 结构化运行日志 ⑤ `/health` 健康检查（含 PG/Redis 连通性） | 不直接暴露端口；不托管静态文件（交给 nginx） |
+| **migrate** | 复用 `murmur-backend:latest`（`command: ["migrate", "up"]`） | `backend` 启动前自动执行 goose SQL 迁移并退出 | 常驻运行 |
+| **postgres** | `pgvector/pgvector:pg17` | ① 唯一事实源（库名 `murmur`）：关系数据与黑板/证据/审计数据 ② pgvector HNSW 索引，向量召回走原生 SQL（`db.Raw`）③ 表结构演进走 goose | 不做缓存；不做复杂视图/物化 |
+| **redis** | `redis:7-alpine` | ① 语义缓存（pgvector 相似度命中 → 直接回答案）② 配置类 Cache-Aside（TTL 30min + 写时删 key）③ 限流 / 预算计数器（`INCR` + 过期）④ 登录 session 与只读工具短时缓存；全仓库 key 统一 `hify:` 前缀（历史兼容，暂不改前缀） | 不做消息队列；不做主从 |
 | **backup** | `postgres:17-alpine` + cron | 每日 `pg_dump` 落 `backups` 卷，保留 7–14 天 | 只在 cron 时点跑，平时不占资源 |
 
 > 前端静态服务放 nginx 而非 `go:embed`：Vue 独立构建产物直接打进 nginx 镜像，前端改动只重建 web 镜像、后端零重启；长缓存控制也天然在 nginx。备选 `go:embed` 能合并成"真·单二进制"，但每次前端改动都要重建 Go 镜像，一人维护下不划算。
@@ -1212,6 +1246,21 @@ HTTP 状态映射：
 | `MCP_TOOL_NOT_FOUND` | 404 | `mcpapi.ErrMCPToolNotFound`（run 实调时工具不在 discover 入库清单）；`agentapi.ErrToolNotFound`（agent 侧绑定写入同码哨兵——mcp 预检缺失 404 / FK 兜底，mcp 批）；workflow tool 节点执行时 Tools 预检空清单（工具已删 / server 停用静默过滤）同码透传，spec 016 |
 | `MCP_TOOL_CALL_FAILED` | 500 | `mcpapi.ErrMCPToolCallFailed`（连接 / 握手 / 工具返回 isError，对齐 WORKFLOW_EXECUTION_FAILED 定位；workflow tool 节点 Invoke IsError / 工具来源未注入同码，message=Content 截断，spec 016） |
 | `INTERNAL_ERROR` | 500 | `errs.ErrInternal`（兜底，不向前端泄露细节） |
+
+**三期规划预登记错误码（随 `swarm-phase1` / `swarm-phase2-edge` / `workflow-alignment` 分篇在对应模块 `api/errors.go` 落地，总表见 [swarm-architecture-adr.md §5](docs/design/swarm-architecture-adr.md)）：**
+
+| 码 | HTTP | 所属模块 / 语义 |
+|---|---|---|
+| `SKILL_NAME_CONFLICT` / `SKILL_NOT_FOUND` / `SKILL_IN_USE` | 409 / 404 / 409 | `skills`：技能名冲突 / 不存在 / 被 Agent 绑定不可删 |
+| `GUARDRAIL_BLOCKED` | 403 | `guardrail`：命中只读锁、工具白名单拒绝或参数高危正则拦截 |
+| `PERMISSION_GROUP_IN_USE` | 409 | `guardrail`：权限组正被 Agent 引用不可删 |
+| `EVIDENCE_NOT_FOUND` / `EVIDENCE_CITATION_INVALID` | 404 / 422 | `guardrail` / `swarm`：证据不存在 / 最终结论引用了伪造的 `evidence_id` |
+| `SWARM_TEAM_NOT_PUBLISHED` / `SWARM_TEAM_INVALID` | 409 / 400 | `swarm`：战队未发布或成员配置非法（如缺少 coordinator） |
+| `SWARM_BUDGET_EXCEEDED` | 429 | `swarm`：超过单次 Run 的最大跳数 / 最大专家调用 / Token 预算 |
+| `SWARM_APPROVAL_REQUIRED` / `SWARM_APPROVAL_EXPIRED` | 409 / 410 | `swarm`：Run 处于等待审批态或审批单已过期 / 已终态 |
+| `EDGE_NODE_UNREACHABLE` / `EDGE_NODE_REVOKED` | 503 / 403 | `edge`：设备 Agent 失联（绝不视为正常）/ 证书已吊销 |
+| `EDGE_TOKEN_INVALID` / `EDGE_ROLLBACK_TRIGGERED` | 403 / 409 | `edge`：变更能力令牌验签失败或过期 / 已触发本地自动回滚 |
+| `WORKFLOW_WAIT_APPROVAL` / `WORKFLOW_RESUME_INVALID` | 202 / 409 | `workflow`：工作流已挂起等待审批 / 非 waiting 态不可恢复 |
 
 规则：
 

@@ -9,7 +9,7 @@ argument-hint: "spec 文档路径，如：docs/changelog/workflow/impl_spec_05_a
 user-invocable: true
 ---
 
-# Hify 按 spec 驱动开发 Skill
+# Murmuration (murmur) 按 spec 驱动开发 Skill
 
 ## User Input
 
@@ -27,10 +27,11 @@ $ARGUMENTS
 - **软门禁**：遇到下列任一情况，**立即停下、向用户报告、等确认后继续**，不得自行决定：
   1. 需要创建 spec「本篇交付」清单之外的任何对外概念（导出类型、REST 路由、迁移列、哨兵错误、Redis key、配置项）；
   2. 需要修改任何冻结契约（接口签名、SQL、常量、哨兵文案、行为语义）——spec 修订需用户显式批准，不得通过改 spec 让实现通过；
-  3. spec 与 CLAUDE.md 冲突、spec 内部自相矛盾、或 spec 与代码现状冲突；
+  3. spec 与 CLAUDE.md 冲突、spec 内部自相矛盾、或 spec 与当前代码/参考代码存在实质冲突（如参考代码有更优安全防线或接口假设与现状矛盾）；
   4. 需要修改前序篇已交付的公共接口；
   5. spec 要求的第三方依赖在 go.mod 核实不到，或下一迁移号与 spec 假设不一致；
-  6. 需要新增 plan 未列明的第三方依赖。
+  6. 需要新增 plan 未列明的第三方依赖；
+  7. spec「参考代码位置」列出的外部参考文件不存在或因环境权限无法读取——**严禁假装读过凭记忆重写**，必须停下提示用户核实路径或放行读权限。
 - **反作弊**：不得删断言、`t.Skip`、调低覆盖率门槛让测试变绿。实现错修实现；认为 spec/测试错，停下报告。未全绿不得宣称完成。
 - 全程**不自动 commit / push**——commit 时机由用户明示，攒到 spec「可提交节点」按模块/层次拆分提交（建议 message 即 spec §可提交节点写的那条）。
 - 参数只收**一篇** spec；连续多篇时逐篇过各自的验收门再进下一篇。
@@ -39,27 +40,36 @@ $ARGUMENTS
 
 ## 第 0 步：输入解析与 spec 分流
 
-按文件名与状态头判型；判不了的直接问用户，不猜测。
+按文件名与状态头判型（**先判前端 / 全栈 / 云边特化，再落默认后端规范分篇**）；判不了的直接问用户，不猜测。
 
 | spec 类型 | 判据 | 处理 |
 |---|---|---|
-| 规范分篇 | `backend_spec_NN_*` / `impl_spec_NN_*`，带状态头 + 冻结契约 + 验收门 | 走完整流程（第 1~7 步） |
-| 咨询定稿篇 | `db_model.md` / `api_contract.md` / 模块总览 spec | 拒绝并说明：这篇不产码，是分篇的上位契约；引导改传某篇分篇 |
-| 前端 spec | `*_frontend_*.md` / `frontend_*_spec.md` | 适配模式：specify / plan / tasks 照走；门禁换 `cd web && npm run type-check && npm run build`；manual-test 按 `docs/testing/` 对应文档；迁移与 go 覆盖率项跳过 |
+| 咨询定稿篇 | `db_model.md` / `api_contract.md` / `deferred_items.md` / 模块总览 spec | 拒绝并说明：这篇不产码，是分篇的上位契约；引导改传某篇分篇 |
 | 已实施 | 状态头标「已实施 / 已合入」 | 停下确认是否重复实施（用户要的可能是增量改动 → 直接实现或先出新 spec） |
 | 暂缓中 | 状态头含「暂缓」 | 停下等用户明确开工指令 |
+| 前端 spec | 文件名含 `_frontend_` / `frontend_` 或状态头标「纯前端 / 前端」（含 `impl_spec_10_frontend_*.md` 等） | 适配模式：specify / plan / tasks 照走；门禁换 `cd web && npm run type-check && npm run build`；manual-test 按 `docs/testing/` 对应文档；迁移与 Go 覆盖率项跳过 |
+| 全栈 spec | 状态头标「全栈」（如 `impl_spec_14_chat_trace_visibility.md`） | 双门禁模式：同时跑 Go 全量门禁 + 相关 Go 包覆盖率 ≥80% + `cd web && npm run type-check && npm run build` |
+| 云边协议 / 设备端 spec | 交付物涉及 `pkg/swarmproto/` 或 `cmd/edge-agent/`（如 `swarm-phase2-edge` spec 01/04） | 走完整流程；覆盖率按目标包（`./pkg/swarmproto/...` / `./cmd/edge-agent/...`）统计；额外执行 spec 规定的交叉编译门禁（如 `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build`）与零重依赖核查 |
+| 后端规范分篇 | `backend_spec_NN_*` / `impl_spec_NN_*`，带状态头 + 冻结契约 + 验收门 | 走完整流程（第 1~7 步） |
 | 无效输入 | 路径不存在 / 未传入 | 询问用户（可用 `ls docs/changelog/<module>/` 辅助列出候选），不猜测 |
 
 ## 第 1 步：开工纪律——必读、基线与依赖检查
 
-1. **读三样**（用 Read 完整读，不凭记忆）：
-   - 本篇 spec 全文——重点 §2 交付物表、§4 冻结契约、§5 行为语义、§6 任务清单、§8 测试清单、§9 验收门、§可提交节点；
-   - spec 头「上位契约」列出的文档对应节（api_contract / db_model 相关节、CLAUDE.md《数据库规范》《接口规范》错误码表等）；
+1. **读三样**（用 Read 完整读，不凭记忆；按**语义章节标题**定位，兼容早期 §1~§9 与新三期精简节号）：
+   - 本篇 spec 全文——重点读「背景/范围」「交付物表」「冻结契约」「行为语义」「任务/实现顺序」「测试清单 / 验收门」「可提交节点」；
+   - spec 头「上位契约」列出的文档对应节（`docs/design/swarm-architecture-adr.md`、`api_contract.md`、`db_model.md`、CLAUDE.md《依赖方向》《数据库规范》《接口规范》错误码表等）；
    - 前序篇（spec 头「前置依赖」）的交付物清单。
-2. **依赖存在性检查**：前置篇的核心交付物在 `internal/` 里 grep / Glob 确认存在；`make migrate-status` 的 applied 条数与 spec 假设的下一迁移号对齐（spec 要新增 000NN → 当前应恰好 NN-1 条 applied）。任何缺失 → 停下报告「先做 spec XX」，不得跳篇自造。
-3. **基线**：`go build ./... && go vet ./... && go test ./... -race -count=1` 全绿；不绿停下报告，不在脏基线上开工。
-4. **模式对齐**（用 Explore agent，不跳过）：目标模块既有四层写法、哨兵翻译（23505 唯一冲突 / 23503 FK 违反）、Cache-Aside 写时删 key、`respond` 信封用法。
-5. **分支**：before_specify hook（speckit-git-feature）会建 feature 分支；hook 未生效则手动 `git checkout -b {NNN}-<module>-<spec-slug>`，不在 main 上直接开发。
+2. **依赖存在性检查**：前置篇的核心交付物在 `internal/` / `pkg/` / `cmd/` / `web/src/` 里 grep / Glob 确认存在；`make migrate-status` 的 applied 条数与 spec「迁移假设」对齐（spec 新增 `000NN` → 当前应恰好 `NN-1` 条 applied；标「零迁移」则仅确认现状无 pending）。任何缺失 → 停下报告「先做 spec XX」，不得跳篇自造。
+3. **基线**：后端 / 全栈篇跑 `go build ./... && go vet ./... && go test ./... -race -count=1` 全绿；前端 / 全栈篇跑 `cd web && npm run type-check && npm run build` 全绿；不绿停下报告，不在脏基线上开工。
+4. **三方差异核对（参考代码 ↔ 当前代码 ↔ spec，凡 spec 含「参考代码位置」节时必跑）**：
+   - 核实「参考代码位置」表中每个绝对路径是否存在可读，并精读核心实现文件与关键边界逻辑；
+   - 将 **参考代码实现**、**本仓既有基线代码** 与 **本篇 spec 冻结契约 / 明确剥离与避坑红线** 做三方比对，梳理出差异清单：
+     - 哪些算法/状态机/并发保护/边界条件可直接吸收；
+     - 哪些运行时假设冲突必须适配（如 TUI 阻塞审批 → Web 异步挂起、本地磁盘/SQLite → PG17、外部 LLM SDK → `platform/llm`、硬编码工具名 → 可配置注入）；
+     - 若发现参考代码包含 spec 漏写的关键安全/并发防线，或三方存在实质冲突 → 触发软门禁停下向用户报告。
+   - **冲突仲裁优先级**（铁律，防被参考代码带偏）：`CLAUDE.md`（仓规红线） > 本篇 spec 冻结契约与剥离清单 > 本仓现有代码向后兼容 > 参考代码实现细节。
+5. **模式对齐**（用 Explore agent，不跳过）：目标模块既有四层写法、哨兵翻译（23505 唯一冲突 / 23503 FK 违反）、Cache-Aside 写时删 key、`respond` 信封用法。
+6. **分支**：before_specify hook（speckit-git-feature）会建 feature 分支；hook 未生效则手动 `git checkout -b {NNN}-<module>-<spec-slug>`，不在 main 上直接开发。
 
 ## 第 2 步：组装并执行 /speckit-specify
 
@@ -82,11 +92,13 @@ $ARGUMENTS
 
 ## 第 4 步：组装并执行 /speckit-plan
 
-参数 = 固定技术栈句 + 模块落位句 + 冻结契约句 + 测试策略句：
+参数 = 固定技术栈句 + 模块落位句 + 参考代码吸收与剥离映射句（若 spec 含参考代码） + 冻结契约句 + 测试策略句：
 
 **固定技术栈句**（照抄，NNNN 换实际下一迁移号）：`Go 1.26 + Gin + GORM（pgx 驱动，唯一冲突 23505 / FK 23503 经 *pgconn.PgError 判定与分发）。迁移走 goose SQL 只增不改（动手前先 make migrate-status 确认下一号为 NNNN）。禁 AutoMigrate。`
 
-**模块落位句**：从 spec §2 交付物表逐行生成「交付物 → `internal/<module>/<layer>/<file>`」映射；跨模块篇标明两侧改动与依赖红线（谁不得 import 谁）；含组合根装配（`internal/app/server.go`）或前端（`web/`）的交付物一并列出。
+**模块落位句**：从 spec「交付物」表逐行生成「交付物 → `internal/<module>/<layer>/<file>` / `internal/platform/<pkg>/` / `pkg/swarmproto/` / `cmd/edge-agent/` / `web/src/`」映射；跨模块篇标明两侧改动与依赖红线（谁不得 import 谁）；含组合根装配（`internal/app/server.go`）或前端（`web/`）的交付物一并列出。
+
+**参考代码吸收与剥离映射句**（凡 spec 含「参考代码位置」节时必写）：将参考代码按三类写入 `plan.md`——① **近乎原样移植算法**（标注对应源文件、需替换的本仓类型与保留的关键边界逻辑）；② **仅借鉴思想/跨语言参考**（只吸取状态机与安全防线，100% 按本仓 Go 四层 / Vue 3 规范重写）；③ **明确剥离红线**（逐条列出绝不搬迁的组件/模式，如 SQLite、本地磁盘、TUI 阻塞审批、自带 LLM SDK）。
 
 **冻结契约句**：`冻结契约逐字对齐 <spec 路径> §4（类型名、方法签名、SQL 形态、哨兵文案 = error.code，前端直接消费），引用条目用 spec 编号不自造同义词。`
 
@@ -104,11 +116,12 @@ analyze 交叉核对 spec / plan / tasks 与 constitution 有无冲突（依赖�
 
 implement 期间逐任务执行，附加门禁：
 
-- **写前**：spec 要求的第三方库在 go.mod 核实方法存在；迁移文件号与 goose 序列一致；核实不到 → 软门禁。
+- **写前**：spec 要求的第三方库在 go.mod 核实方法存在；迁移文件号与 goose 序列一致；**若当前任务对应「近乎原样移植 / 核心搬迁」参考代码，写前必须实读对应参考源码文件（含其边界单测）**；核实不到或读不到外部路径 → 软门禁。
 - **写中**：
   - 只创建交付物点名的对外概念；冻结契约逐字保真（哨兵文案 = `error.code`）；
+  - **参考代码吸收与反污染红线**：移植成熟算法（如压缩器、孤立工具对修复、并发信号量、正则护栏、常量时间验签等）时完整保留边界保护并将对应边界用例转写为本仓 Go 表驱动单测；跨语言参考（如 Python/LangGraph）只取状态机与安全防线、严禁带入非 Go 惯用法；严禁 import 外部参考仓库或带入 spec「明确剥离」清单中的任何机制；
   - 仓规红线逐条对照（CLAUDE.md 强制）：跨模块只 import 下游 `api` 包（别名 `<module><layer>`，如 `providerapi`）；service 全程无 gin 类型；禁 AutoMigrate、迁移只增不改；禁 `SELECT *`、DML 必带 WHERE、参数类型对齐列类型；事务最小化、事务内禁外部调用（HTTP / LLM / 阻塞式 Redis）、异步 goroutine 脱钩请求 ctx 用 `context.WithoutCancel`；错误链路三层不吞错（store 原样上抛 → service 翻译哨兵 → handler `errors.Is` 映射 `respond.Fail*`）；明文凭据只在调用瞬间存在，禁入日志 / 缓存 / 响应；
-  - 严格 TDD：RED（依据 §4 契约先写测试并运行确认失败——新符号未定义导致的编译失败是 Go 的正常 RED；因无关语法红先修测试本身）→ GREEN（最小实现，不做超出本任务的设计）→ REFACTOR（测试保护下对齐邻近代码风格）。
+  - 严格 TDD：RED（依据冻结契约先写测试并运行确认失败——新符号未定义导致的编译失败是 Go 的正常 RED；因无关语法红先修测试本身）→ GREEN（最小实现，不做超出本任务的设计）→ REFACTOR（测试保护下对齐邻近代码风格）。
 - **写后（任务级 DoD）**：`go build ./... && go vet ./... && go test ./... -race -count=1` 过门禁再勾任务；红了当场修，不攒到最后。
 - spec §8 写明断言 / 用例的关键回归测试**必须原样落地**（断言逻辑逐条保真）。
 - 范围红线：只做本篇清单内的内容；「顺手改进」冲动记下来问用户，不直接做。
@@ -117,12 +130,12 @@ implement 期间逐任务执行，附加门禁：
 
 全部满足才可宣布本篇完成，逐项把证据写进验收报告：
 
-1. 全量门禁全绿：`go build ./... && go vet ./... && go test ./... -race -count=1` + 相关模块 `go test ./internal/<module>/... -race -cover` ≥80%（贴关键输出）；
-2. spec §8 测试清单逐项对号：每个测试点都有落地测试，关键回归点逐个确认；
-3. §2 交付物逐项 ls / grep 存在性核对；
-4. **前置篇测试回归绿**（跨篇契约证据）+ 依赖方向 grep（本篇红线涉及的模块对，如 `internal/agent/` 无 `internal/workflow` import）；
+1. 全量门禁全绿：后端 / 全栈篇跑 `go build ./... && go vet ./... && go test ./... -race -count=1` + 目标包 `go test <TARGET_PKGS> -race -cover` ≥80%（贴关键输出）；前端 / 全栈篇跑 `cd web && npm run type-check && npm run build`；二期边端篇加跑交叉编译门禁；
+2. spec 测试/验收清单逐项对号：每个测试点都有落地测试，关键回归点逐个确认；
+3. 交付物表逐项 ls / grep 存在性核对；
+4. **前置篇测试回归绿**（跨篇契约证据）+ 依赖方向 grep（本篇红线涉及的模块对，如 `internal/agent/` 无 `internal/workflow` import、`pkg/swarmproto/` 无 `internal/` import）；
 5. 含迁移时：`make migrate-status` 条数全部 applied；既有迁移文件未动（只增不改）；
-6. spec §7 文档同步逐条完成（CLAUDE.md 错误码表 / 索引地图、`docs/design/data-model.md`、系列 `db_model.md` 决策表）；
+6. 文档同步逐条完成（CLAUDE.md 错误码表 / 索引地图，且**同步 `AGENTS.md` 与 `CLAUDE.md` 保持一致**、`docs/design/data-model.md`、系列 `db_model.md` 决策表）；
 7. 验收报告收尾：剩余**人工项清单**（`make start` 冒烟走 `docs/testing/<module>-manual-test.md` 对应小节、真实供应商 / 真 key、grep 无明文凭据等），明确告知用户「验收门已判卷，这几项等你人工过」；
 8. **变更总结**（给 reviewer 的导读，直接输出在对话里，不另开文件）——以 `git status --short` / `git diff --stat` 实测为准，三段固定结构：
    - **改动点**：按模块分组列新增 / 修改 / 删除的文件，每处一句话动机；前序篇文件被本篇触碰的（哪怕只改 import）单独标出；

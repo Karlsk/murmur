@@ -138,7 +138,7 @@ git status --porcelain migrations/      # M = 问题；A/?? (新增) = 合法
 4. **既有应用不受影响**：主入口编译通过 + 全量测试无回归：
 
 ```bash
-go build ./cmd/hify && echo "OK: 编译正常"
+go build ./cmd/murmur && echo "OK: 编译正常"
 go test ./... -race -count=1
 ```
 

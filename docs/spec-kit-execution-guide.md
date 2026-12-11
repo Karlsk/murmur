@@ -2,7 +2,7 @@
 
 `docs/changelog/<module>/` 下的 spec 系列文档有双重身份：既是模块咨询定稿的**契约文档**（冻结签名 / SQL / 哨兵 / 验收门），也是 Spec-Kit 的**开发原料**。这份指导讲怎么把一篇 spec 变成 `specs/` 下能跑的 feature——完整命令序列以 workflow spec 05（agent → workflow 绑定）为例给出，后续每一篇照同一套流程重复即可。
 
-> **本流程已固化为 skill**：日常直接用 `/spec-dev <spec 文档路径>`（`.claude/skills/spec-dev/`），它按本文指导的门禁自动走完全程、在 tasks 后停等确认。本文档保留为原理讲解和手动兜底。
+> **本流程已固化为 skill**：日常直接用 `/spec-dev <spec 文档路径>`（`.claude/skills/spec-dev/` 与 `.agents/skills/spec-dev/` 保持同步），它按本文指导的门禁自动走完全程、在 tasks 后停等确认。本文档保留为原理讲解和手动兜底。
 >
 > **与既有 skill 的分工**：新模块从零（无 spec）先走 `module-delivery`——其 Step 1 咨询定稿产出 `db_model.md` / `api_contract.md` / 分篇实施 spec，就是本流程的原料。已有定稿 spec 后有两条路：**直通路径** `/rdp-implementation <spec 路径>`（跳过 spec-kit 工件生成直接以 TDD 消费，仓内 workflow spec 01-04 的四个 feat commit 即此路径产物），或本文档的 **spec-kit 路径**（specify → plan → tasks 留痕到 `specs/`，implement 按 rdp 红线执行）。两条路的实施标准完全相同，区别只在是否生成 `specs/` 工件。本文档保留为原理讲解和手动兜底。
 
@@ -23,9 +23,10 @@ spec 文档的结构天然对应这个分工：§1 背景与范围、§5 行为�
 
 ## 二、前提确认（不用跑命令）
 
-- Constitution 已存在（`.specify/memory/constitution.md` v1.0.0，七原则），不需要重建。
-- `specs/` 目录为空，specify 会从 001 开始编号，与 `docs/changelog/` 互不覆盖。
-- 基准优先级（沿用 rdp-implementation）：**CLAUDE.md（唯一事实源）> changelog spec 定稿 > spec-kit 生成的 `specs/` 工件 > 全局规则**。`specs/` 是执行留痕，与 changelog spec 出入时以 changelog spec 为准并回修留痕，不改定稿。
+- Spec-Kit 工具链与仓内集成已升级至 **`v1.5.0`**（含 `git` v1.0.11、`agent-context` v1.0.3 扩展；`specify integration status` 为 `OK`）。
+- Constitution 已升级至 **`.specify/memory/constitution.md` v1.2.0**（已纳入 Murmuration 群体智能运维三期架构：新模块 `skills`/`guardrail`/`swarm`/`edge`、二期 `pkg/swarmproto` 与 `cmd/edge-agent`、Workflow 闭环与 `sandbox_analyze`），不需要重建。
+- `specs/` 目录当前已落档 `001` ~ `020`（基座至 `workflow` spec 020），后续 specify 沿序自增编号（`021` 起），与 `docs/changelog/` 互不覆盖。
+- 基准优先级（沿用 rdp-implementation）：**CLAUDE.md（唯一事实源，与 AGENTS.md 全量同步）> docs/design/swarm-architecture-adr.md（融合架构总纲）> changelog 上位契约（db_model.md / api_contract.md）> 分篇 impl_spec_NN 定稿 > spec-kit 生成的 `specs/` 工件 > 全局规则**。`specs/` 是执行留痕，与 changelog spec 出入时以 changelog spec 为准并回修留痕，不改定稿。
 
 ## 三、完整命令序列（以 workflow spec 05 为例）
 
@@ -119,8 +120,22 @@ implement 的完成标准就是 spec §9 验收门全绿——迁移 18 条 appl
 
 ## 五、后续各篇照此复制
 
-给任意一篇写 specify 输入时，套第四章的骨架即可：**背景与价值 → 用户场景 → 功能需求（从 spec §1 / §5 行为语义提炼）→ 明确不做（spec「明确不做」节）→ 验收标准（自动化部分指向 spec §8/§9，人工部分指向 manual-test 文档）→ 依赖与假设（指向前序篇的合入 commit）**。plan 参数从 spec §4 抄签名、SQL、哨兵文案与模块落位，并带上一句测试策略（照 spec 05 plan 参数末尾那句的格式：测试清单 + 关键回归点 + 「实现完成的定义是 go build / go vet / go test -race 全绿 + 覆盖率 ≥80%」）。
+给任意一篇写 specify 输入时，套第四章的骨架即可：**背景与价值 → 用户场景 → 功能需求（从 spec 背景 / 行为语义提炼）→ 明确不做（spec「明确不做」节）→ 验收标准（自动化部分指向 spec 测试/验收门，人工部分指向 manual-test 文档）→ 依赖与假设（指向前序篇的合入 commit）**。plan 参数从 spec「冻结契约」抄签名、SQL、哨兵文案与模块落位，并带上一句测试策略（测试清单 + 关键回归点 + 「实现完成的定义是全量门禁全绿 + 覆盖率 ≥80%」）。
 
-按 CLAUDE.md 依赖图的构建顺序：platform（基建）→ provider → mcp → agent → rag → workflow → chat（chat 最后、零被依赖，始终保持可拆出状态）。已交付：provider、agent、rag、chat v1、workflow CRUD（spec 01-04）。当前队列：workflow spec 05（定稿，**暂缓实施中**，待明确开工指令）→ workflow 执行引擎（E1-E3 递延决策拍板后立项）→ chat v1 工具循环执行。
+**当前阶段与队列（基座 `00001`–`00022` 已全部交付，含 provider / mcp / agent / rag / chat / workflow specs 001–020）：**
 
-不产码的篇不进本流程：`db_model.md` / `api_contract.md` 这类咨询定稿篇是 module-delivery Step 1 的产出、后续分篇的上位契约，直接当 plan 的「上位契约」引用；跨模块串联验收（如 chat 全链路对账）不单开 feature，固化成 manual-test 文档里的冒烟小节即可。
+1. **一期群智核心** [docs/changelog/swarm-phase1/](changelog/swarm-phase1/)（14 篇，迁移 `00023`–`00029`）：`01` reactloop 内核升级 → `02` skills → `03` agent 专家化 → `04` mcp 护栏与证据 → `05` task workflow 工具化 → `06` swarm 战队 CRUD → `07` 黑板运行时 → `08` 决策评审与 HITL 审计 → `09` swarm SSE 与 chat 桥接 → `10`–`13` 前端四篇 → `14` `/chat` 全链路轨迹（全栈双门禁）。
+2. **二期云边分布式** [docs/changelog/swarm-phase2-edge/](changelog/swarm-phase2-edge/)（8 篇，迁移 `00030`–`00032`）：`01` `pkg/swarmproto`（纯标准库 + ARM64 交叉编译）→ `02` `internal/edge` 网关 → `03` `EdgeStreamInvoker` → `04` `cmd/edge-agent` 静态二进制 → `05` 零信任令牌与死人开关回滚 → `06` 分布式群智协同 → `07`–`08` 前端两篇。
+3. **Workflow 闭环** [docs/changelog/workflow-alignment/](changelog/workflow-alignment/)（6 篇，迁移 `00033`–`00035`）：`01` `transform` → `02` `foreach` → `03` `parallel` → `04` HITL Checkpoint → `05` `sandbox_analyze` 无网沙箱 Tool → `06` 前端对齐。
+
+**四类分篇门禁速查**：
+- **纯后端篇**：`go build ./... && go vet ./... && go test ./... -race -count=1` + 目标包覆盖率 ≥80% + `make migrate-status` + 依赖方向 grep。
+- **纯前端篇**（`impl_spec_*_frontend_*.md`）：`cd web && npm run type-check && npm run build`（跳过 Go 覆盖率与迁移检查）。
+- **全栈篇**（如 `impl_spec_14_chat_trace_visibility.md`）：Go 门禁 + Web 门禁双跑。
+- **云边协议 / 设备端篇**（涉及 `pkg/swarmproto` / `cmd/edge-agent`）：额外跑 spec 规定的 `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build` 交叉编译与零重依赖核查。
+
+**参考代码核对与搬迁纪律**（三期 28 篇均含 `§1 参考代码位置`）：
+- **开工先做三方核对**（`参考代码 ↔ 本仓当前代码 ↔ spec`）：确认参考路径可读、梳理运行时模型差异与避坑红线；冲突仲裁优先级固定为 `CLAUDE.md > spec 冻结契约与剥离清单 > 当前代码向后兼容 > 参考代码实现细节`，遇实质冲突走软门禁问用户。
+- **plan 列搬迁映射、implement 按任务实读**：区分「近乎原样移植算法（实读源码并移植边界单测）」「仅借鉴设计思想/安全防线」「明确剥离红线（禁引入外部参考依赖、SQLite、本地磁盘状态、TUI 阻塞审批等）」；环境读不到外部参考路径时立即停下提示，绝不凭印象编造。
+
+不产码的篇不进本流程：`db_model.md` / `api_contract.md` / `deferred_items.md` 这类咨询定稿篇是后续分篇的上位契约，直接当 plan 的「上位契约」引用；跨模块串联验收不单开 feature，固化成 manual-test 文档里的冒烟小节即可。

@@ -1,23 +1,29 @@
 <!--
 Sync Impact Report
 ==================
-- Version change: 1.0.0 → 1.1.0
-  理由：Principle I「明确不做」清单移除「可视化工作流拖拽编排」——范围调整
-  （非原则删除），随 CLAUDE.md《不做什么》同条目先行修订而随动同步（治理条款：
-  先 CLAUDE.md 后宪法）。触发源：用户 2026-09-21 批准 spec 009 交付 JSON / 拖拽
-  双模式前端（FR-013②）。
-- Modified principles: I（Simplicity First）——「明确不做」清单范围调整；
-  拖拽编排以久经考验的 Vue Flow 落地，仍符合「现成方案优先」。
+- Version change: 1.1.0 → 1.2.0
+  理由：同步 CLAUDE.md 与 docs/design/swarm-architecture-adr.md（Murmuration 群体智能
+  运维平台三期融合架构），扩充合法模块边界与部署形态，消除 swarm-phase1 /
+  swarm-phase2-edge / workflow-alignment 实施时的 Constitution Check 冲突。
+- Modified principles:
+  - I（Simplicity First）：工作流演进允许 transform/foreach/parallel/HITL 与按需授权的
+    无网只读代码分析沙箱 Tool（sandbox_analyze）；中心坚持单机 Docker Compose，二期
+    允许网元侧部署零 CGO 单静态二进制 cmd/edge-agent。
+  - II（模块化单体与单向依赖）：业务域扩展至 provider / mcp / skills / guardrail /
+    edge / agent / rag / workflow / swarm / chat / auth；新增二期云边共享纯协议包
+    pkg/swarmproto（仅依赖标准库）作为 internal/ 之外的唯一合法顶层共享包；维持全图
+    严格 DAG（agent 不得 import workflow/api，chat 零被依赖）。
 - Added sections: 无
 - Removed sections: 无
-- Templates requiring updates: 无（七条原则与治理条款未动，仅清单项调整）
-- Follow-up TODOs: 无（受影响文档 CLAUDE.md 已先行修订；web/README.md 随 spec 009 补录）
+- Templates requiring updates: 无（七条核心原则与治理条款不变）
+- Follow-up TODOs: 无（受影响文档 CLAUDE.md 与 AGENTS.md 已先行修订并全量同步）
 -->
 
-# Hify Constitution
+# Murmuration (murmur) Constitution
 
-Hify 是简化版 Dify 的 AI Agent 开发平台：一人开发、本地 Docker Compose 部署、
-面向 20-50 人团队、峰值 3-5 QPS、主要压力在流式 SSE 对话。本宪法是
+Murmuration（CLI / Go module 缩写 `murmur`，原 Hify）面向企业私有化单租户部署的群体智能
+运维平台（Swarm AIOps）：一人开发、中心 Docker Compose 单机部署、面向 20-50 人团队、
+峰值 3-5 QPS、主要压力在流式 SSE 对话与群智运行流。本宪法是
 [CLAUDE.md](../../CLAUDE.md) 的治理提炼，约束所有 spec / plan / 任务与实现决策。
 
 ## Core Principles
@@ -27,23 +33,29 @@ Hify 是简化版 Dify 的 AI Agent 开发平台：一人开发、本地 Docker 
 一切决策的前提：一个人开发，好维护优先，不追求大厂级架构。
 
 - 规模匹配：20-50 人、峰值 3-5 QPS、单实例 2C4G 足够；禁止为想象中的规模过度设计。
-- 明确不做：多租户/权限体系、插件市场、计费系统、微调、标注、
-  WebApp 发布/嵌入组件、多种部署形态。
-  （可视化工作流拖拽编排原列「不做」，经用户 2026-09-21 批准后由 spec 009
-  交付 JSON / 拖拽双模式，已移出本清单——后端配置契约仍为 JSON 不变。）
-- 降级做：RAG 一期只支持 TXT/MD 纯文本（递归分割三级降级 + MD 围栏原子保护）；
-  工作流仅 JSON 配置、线性 + 条件分支。
+- 明确不做：多租户/重型 RBAC 权限体系、插件市场、计费系统、微调、标注、
+  WebApp 发布/嵌入组件、中心侧 K8s/多集群等重型部署形态。
+  （可视化工作流拖拽编排已由 spec 009 交付 JSON / 拖拽双模式；二期允许网元侧运行
+  零 CGO 静态 Go 二进制 `cmd/edge-agent` 由内向外 mTLS 连中心。）
+- 降级做与演进闭环：RAG 一期只支持 TXT/MD 纯文本（递归分割三级降级 + MD 围栏原子保护）；
+  工作流后端契约坚持 JSON 配置，逐步覆盖线性 / 条件 / 嵌套 / react / transform /
+  foreach / parallel / HITL，并按需提供默认关闭的无网只读代码分析沙箱 Tool（`sandbox_analyze`）。
 - 任何偏离本原则的复杂度（引入第 4 个项目、非必要抽象层）MUST 在 plan.md 的
   Complexity Tracking 表登记，并写明被否决的更简单替代方案。
 - 久经考验的现成方案优先于手工自研（eino / gobreaker / semaphore，不自写状态机）。
 
 ### II. 模块化单体与单向依赖（NON-NEGOTIABLE）
 
-模块化单体，按业务域组织（domain-first）：provider / agent / chat / rag / workflow /
-mcp / auth 各一个模块，共享基建下沉 platform。业务代码全部放 internal/。
+模块化单体，按业务域组织（domain-first）：provider / mcp / skills / guardrail /
+edge / agent / rag / workflow / swarm / chat / auth 各一个模块，共享基建下沉
+platform（含 `reactloop` / `swarmtypes` / `tool` / `llm`）。业务代码全部放 `internal/`；
+唯一允许的顶层共享包为二期云边纯协议包 `pkg/swarmproto/`（仅依赖 Go 标准库，不依赖
+任何 `internal/` 包）。
 
 - 依赖只能单向、禁止循环；import 方向 = 依赖方向，由 Go 编译器强制。
-  依赖清单以 CLAUDE.md《依赖方向》一节为准，不得新增清单外依赖。
+  依赖清单以 CLAUDE.md《依赖方向》与 `docs/design/swarm-architecture-adr.md §ADR-10`
+  为准，不得新增清单外依赖（特别注意：`agent` 禁止 import `workflow/api`，避免与
+  `workflow → agent` 成环）。
 - 跨模块调用三规则：只经目标模块 `api` 接口（组合根注入实现）；只用目标模块
   `api/` 的 schema（禁传 model 或模块内部类型）；循环依赖 = 架构错误，立即重构
   （共用能力下沉 platform），禁止任何绕过。
@@ -144,9 +156,10 @@ mcp / auth 各一个模块，共享基建下沉 platform。业务代码全部放
 - 前端：Vue 3 + TypeScript + Element Plus + Vite；SSE 渲染层手写；
   目录结构与设计规范以 [web/README.md](../../web/README.md) 为准，
   已发布设计 token 只增不改。
-- 部署：Docker Compose 单机 2C4G，4 常驻容器（nginx / hify / postgres / redis）
-  + 1 定时备份容器；唯一对外暴露 nginx 443，其余走 compose 内部网络；
-  部署细节以 [deploy/README.md](../../deploy/README.md) 为准。
+- 部署：中心侧 Docker Compose 单机 2C4G（项目名 `murmur`），4 常驻容器
+  （nginx / backend / postgres / redis）+ 1 一次性迁移容器（migrate）+ 1 定时备份容器；
+  唯一对外暴露 nginx 80/443，其余走 compose 内部网络；二期设备端 `cmd/edge-agent`
+  为零 CGO 静态 Go 二进制。部署细节以 [deploy/README.md](../../deploy/README.md) 为准。
 - 入口精简：`cmd/murmur/main.go` ~15 行（加载配置 + 调 app.Run）；装配集中在
   `internal/app/server.go` 的 Run，沿依赖清单自下游而上游构建。
 - 命名规范（Go 标准）：包名 = 目录名全小写；跨包 import 用
@@ -187,4 +200,4 @@ mcp / auth 各一个模块，共享基建下沉 platform。业务代码全部放
 - 原则 MUST 可测试、可判定：凡以「禁止清单」形式表达的规则一律作为 review
   checklist 项，禁止含糊表述（"应该" → MUST / SHOULD 并给出理由）。
 
-**Version**: 1.1.0 | **Ratified**: 2026-09-17 | **Last Amended**: 2026-09-22
+**Version**: 1.2.0 | **Ratified**: 2026-09-17 | **Last Amended**: 2026-12-11
