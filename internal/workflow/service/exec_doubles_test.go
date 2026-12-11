@@ -12,12 +12,12 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	mcpapi "github.com/Karlsk/go-hify/internal/mcp/api"
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	"github.com/Karlsk/go-hify/internal/platform/logging"
-	"github.com/Karlsk/go-hify/internal/platform/tool"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
-	ragapi "github.com/Karlsk/go-hify/internal/rag/api"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	"github.com/Karlsk/murmur/internal/platform/logging"
+	"github.com/Karlsk/murmur/internal/platform/tool"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	ragapi "github.com/Karlsk/murmur/internal/rag/api"
 )
 
 // stubResolve 记录式 ResolveLLMConfig stub（providerapi.ModelService 的窄面）。

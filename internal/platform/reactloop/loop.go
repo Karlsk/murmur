@@ -13,8 +13,8 @@ import (
 	"encoding/json"
 	"io"
 
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	"github.com/Karlsk/go-hify/internal/platform/tool"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 )
 
 // 冻结常量族（自 chat/service/tools.go 逐字迁入，文案不改——chat_tool_loop_spec 冻结）：

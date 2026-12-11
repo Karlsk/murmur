@@ -5,7 +5,7 @@ import (
 
 	"gorm.io/gorm"
 
-	authsvc "github.com/Karlsk/go-hify/internal/auth/service"
+	authsvc "github.com/Karlsk/murmur/internal/auth/service"
 )
 
 var _ authsvc.Store = (*Store)(nil) // 编译期断言：Store 实现了 service.Store

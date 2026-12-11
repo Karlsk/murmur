@@ -13,10 +13,10 @@ import (
 	"github.com/cloudwego/eino/schema"
 	"github.com/stretchr/testify/assert"
 
-	chatapi "github.com/Karlsk/go-hify/internal/chat/api"
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	"github.com/Karlsk/go-hify/internal/platform/reactloop"
-	"github.com/Karlsk/go-hify/internal/platform/tool"
+	chatapi "github.com/Karlsk/murmur/internal/chat/api"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	"github.com/Karlsk/murmur/internal/platform/reactloop"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 )
 
 // newToolService 绑定工具 agent + 可编程工具来源的标准装配。

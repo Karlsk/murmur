@@ -27,7 +27,7 @@ services:
   # 一次性迁移服务：应用表结构演进（goose）后退出；hify 依赖其完成
   migrate:
     image: hify-backend:latest
-    command: ["/app/hify", "migrate", "up"]
+    command: ["/app/murmur", "migrate", "up"]
     env_file:
       - .env
     environment:

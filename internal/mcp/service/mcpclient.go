@@ -21,7 +21,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	mcpapi "github.com/Karlsk/go-hify/internal/mcp/api"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
 )
 
 // 超时边界（server_mgmt_spec.md §4）：connectTimeout 覆盖连接 + initialize 握手；

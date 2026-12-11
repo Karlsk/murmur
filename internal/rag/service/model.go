@@ -5,7 +5,7 @@ package service
 import (
 	"github.com/pgvector/pgvector-go"
 
-	"github.com/Karlsk/go-hify/internal/platform/db"
+	"github.com/Karlsk/murmur/internal/platform/db"
 )
 
 // KnowledgeBase 知识库：绑定一个嵌入模型（维度随模型钉死，vector(1536) 不可改）。

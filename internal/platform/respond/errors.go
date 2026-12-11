@@ -6,7 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/errs"
 )
 
 // FailFromSentinel 把 error 自动映射为失败响应：依次用 errors.Is 匹配通用哨兵

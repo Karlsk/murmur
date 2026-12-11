@@ -8,7 +8,7 @@ import (
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/Karlsk/go-hify/internal/platform/tool"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 )
 
 // factory 测试：四家 adapter 离线构造（不发网络请求）+ unknown kind 哨兵 + Streamer 适配透传。

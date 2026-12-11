@@ -7,8 +7,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	demoapi "github.com/Karlsk/go-hify/internal/demo/api"
-	"github.com/Karlsk/go-hify/internal/platform/respond"
+	demoapi "github.com/Karlsk/murmur/internal/demo/api"
+	"github.com/Karlsk/murmur/internal/platform/respond"
 )
 
 // Handler 持有本模块 api 接口（组合根注入 service 实现）。

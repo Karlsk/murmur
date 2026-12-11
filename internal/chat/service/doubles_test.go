@@ -16,16 +16,16 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	agentapi "github.com/Karlsk/go-hify/internal/agent/api"
-	chatapi "github.com/Karlsk/go-hify/internal/chat/api"
-	"github.com/Karlsk/go-hify/internal/platform/authctx"
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	"github.com/Karlsk/go-hify/internal/platform/logging"
-	"github.com/Karlsk/go-hify/internal/platform/tool"
-	mcpapi "github.com/Karlsk/go-hify/internal/mcp/api"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
-	ragapi "github.com/Karlsk/go-hify/internal/rag/api"
-	workflowapi "github.com/Karlsk/go-hify/internal/workflow/api"
+	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	chatapi "github.com/Karlsk/murmur/internal/chat/api"
+	"github.com/Karlsk/murmur/internal/platform/authctx"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	"github.com/Karlsk/murmur/internal/platform/logging"
+	"github.com/Karlsk/murmur/internal/platform/tool"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	ragapi "github.com/Karlsk/murmur/internal/rag/api"
+	workflowapi "github.com/Karlsk/murmur/internal/workflow/api"
 	"gorm.io/gorm"
 )
 

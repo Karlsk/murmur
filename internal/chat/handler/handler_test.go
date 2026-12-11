@@ -14,13 +14,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	agentapi "github.com/Karlsk/go-hify/internal/agent/api"
-	chatapi "github.com/Karlsk/go-hify/internal/chat/api"
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	platformschema "github.com/Karlsk/go-hify/internal/platform/schema"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
-	workflowapi "github.com/Karlsk/go-hify/internal/workflow/api"
+	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	chatapi "github.com/Karlsk/murmur/internal/chat/api"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	platformschema "github.com/Karlsk/murmur/internal/platform/schema"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	workflowapi "github.com/Karlsk/murmur/internal/workflow/api"
 )
 
 // ---- test double: stub ChatService ----

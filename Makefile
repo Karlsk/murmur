@@ -1,4 +1,4 @@
-# Hify Makefile
+# Murmuration (murmur) Makefile
 #
 # 环境切换（ENV 入参）：
 #   ENV=dev（默认）：本地开发 —— start/stop 走 start.sh/stop.sh（go build + vite dev 热重载）
@@ -8,11 +8,11 @@
 # 常用：make（帮助） / start / stop / restart / build / clean / package / certs
 
 GO       ?= go
-BINARY   := bin/hify
+BINARY   := bin/murmur
 WEB_DIR  := web
 DIST_DIR := dist
 VERSION  := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
-PKG_NAME := hify-$(VERSION)
+PKG_NAME := murmur-$(VERSION)
 
 ENV ?= dev
 
@@ -24,7 +24,7 @@ COMPOSE := docker compose -f deploy/docker-compose.yml --env-file deploy/.env
         certs compose-up compose-down migrate-up migrate-down migrate-status
 
 help:
-	@echo "Hify Makefile（当前 ENV=$(ENV)）"
+	@echo "Murmuration (murmur) Makefile（当前 ENV=$(ENV)）"
 	@echo "  make start [ENV=dev|prod]   启动（dev=本地脚本 / prod=docker compose）"
 	@echo "  make stop  [ENV=dev|prod]   停止"
 	@echo "  make restart [ENV=dev|prod] 重启"
@@ -32,7 +32,7 @@ help:
 	@echo "  make clean                  清理构建产物（bin/ web/dist/ dist/；不动 node_modules、logs）"
 	@echo "  make package                打包可分发 tar.gz（依赖 build）"
 	@echo "  make certs                  生成自签 TLS 证书（开发用，输出 deploy/certs/）"
-	@echo "  make migrate-up             应用全部未执行迁移（goose，./hify migrate up）"
+	@echo "  make migrate-up             应用全部未执行迁移（goose，./murmur migrate up）"
 	@echo "  make migrate-down           回滚最近一个迁移"
 	@echo "  make migrate-status         查看迁移状态"
 
@@ -61,7 +61,7 @@ endif
 build: build-backend build-frontend
 
 build-backend:
-	$(GO) build $(if $(LDFLAGS),-ldflags="$(LDFLAGS)") -o $(BINARY) ./cmd/hify
+	$(GO) build $(if $(LDFLAGS),-ldflags="$(LDFLAGS)") -o $(BINARY) ./cmd/murmur
 
 build-frontend: $(WEB_DIR)/node_modules
 	cd $(WEB_DIR) && npm run build
@@ -77,7 +77,7 @@ clean:
 package: build
 	@rm -rf $(DIST_DIR)
 	@mkdir -p $(DIST_DIR)/$(PKG_NAME)
-	@cp bin/hify       $(DIST_DIR)/$(PKG_NAME)/hify
+	@cp bin/murmur     $(DIST_DIR)/$(PKG_NAME)/murmur
 	@cp -R web/dist    $(DIST_DIR)/$(PKG_NAME)/dist
 	@cp -R migrations  $(DIST_DIR)/$(PKG_NAME)/migrations
 	@cp -R deploy      $(DIST_DIR)/$(PKG_NAME)/deploy
@@ -114,12 +114,12 @@ certs:
 	  -subj "/CN=localhost" >/dev/null 2>&1
 	@echo "==> 已生成自签证书 deploy/certs/（开发用）；生产环境请替换为正式证书"
 
-# ---- 数据库迁移（goose，经 ./hify migrate 子命令；需本地 PG 就绪 + .env 配置）----
+# ---- 数据库迁移（goose，经 ./murmur migrate 子命令；需本地 PG 就绪 + .env 配置）----
 migrate-up:
-	@$(GO) run ./cmd/hify migrate up
+	@$(GO) run ./cmd/murmur migrate up
 
 migrate-down:
-	@$(GO) run ./cmd/hify migrate down
+	@$(GO) run ./cmd/murmur migrate down
 
 migrate-status:
-	@$(GO) run ./cmd/hify migrate status
+	@$(GO) run ./cmd/murmur migrate status

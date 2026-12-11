@@ -1,7 +1,7 @@
 package service
 
 import (
-	"github.com/Karlsk/go-hify/internal/platform/db"
+	"github.com/Karlsk/murmur/internal/platform/db"
 )
 
 // MCPServer 对应 mcp_servers 表：MCP 工具服务器配置（连接方式 + 参数）。

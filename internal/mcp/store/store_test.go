@@ -13,8 +13,8 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
-	mcpsvc "github.com/Karlsk/go-hify/internal/mcp/service"
-	"github.com/Karlsk/go-hify/internal/platform/page"
+	mcpsvc "github.com/Karlsk/murmur/internal/mcp/service"
+	"github.com/Karlsk/murmur/internal/platform/page"
 )
 
 // store 测试：sqlmock 注入 mock DB，验证 GORM 生成的 SQL 形态（显式列 / WHERE /

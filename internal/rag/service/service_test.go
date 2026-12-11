@@ -18,11 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	"github.com/Karlsk/go-hify/internal/platform/page"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
-	ragapi "github.com/Karlsk/go-hify/internal/rag/api"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	"github.com/Karlsk/murmur/internal/platform/page"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	ragapi "github.com/Karlsk/murmur/internal/rag/api"
 )
 
 // ---- 测试基建：stub 三件套 ----

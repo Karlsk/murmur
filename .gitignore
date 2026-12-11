@@ -9,7 +9,9 @@
 secrets/
 
 # ===== Go =====
-# 编译产物（app 名 hify，见 cmd/hify）
+# 编译产物（app 名 murmur，见 cmd/murmur；保留旧名 hify 忽略）
+/murmur
+/murmur.exe
 /hify
 /hify.exe
 /bin/

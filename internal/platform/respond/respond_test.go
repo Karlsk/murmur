@@ -11,7 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/errs"
 )
 
 // respond.go 信封 writers 测试：OK / Created / OKWithMeta / Fail / FailWithDetails /

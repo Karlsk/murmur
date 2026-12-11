@@ -1,6 +1,6 @@
 // Package config 从环境变量加载 Hify 全部配置（本地开发 .env、生产 Docker env）。
 //
-// .env 文件加载由 cmd/hify/main.go 用 godotenv 完成（开发便利）；本包只从进程环境变量读取 + 校验。
+// .env 文件加载由 cmd/murmur/main.go 用 godotenv 完成（开发便利）；本包只从进程环境变量读取 + 校验。
 // godotenv 默认不覆盖已设环境变量 → Docker 注入的生产值优先于 .env。
 // 必填项缺失即 panic（启动期 fail-fast，不让错误配置上线，CLAUDE.md §密钥 / §config）。
 package config

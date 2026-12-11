@@ -11,7 +11,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
-	authsvc "github.com/Karlsk/go-hify/internal/auth/service"
+	authsvc "github.com/Karlsk/murmur/internal/auth/service"
 )
 
 func newMockDB(t *testing.T) (*gorm.DB, sqlmock.Sqlmock) {

@@ -1,7 +1,7 @@
 package logging
 
 import (
-	"github.com/Karlsk/go-hify/internal/platform/db"
+	"github.com/Karlsk/murmur/internal/platform/db"
 )
 
 // Execution 运行日志（GORM 实体）：每次 LLM 调用一行（不是每条消息——一轮带工具的对话 = 多行），

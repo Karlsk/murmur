@@ -81,12 +81,12 @@ Hify 是简化版 Dify 的 AI Agent 开发平台。约束（一切决策的前�
 - **结构体字段保持驼峰，JSON snake_case 用 struct tag 映射**：字段名本身写驼峰（`APIKey string`），序列化下划线通过 tag 实现（`json:"api_key"`），**不改字段名**。即：Go 代码里只见到驼峰字段，snake_case 只出现在 `json` tag 与实际 JSON 报文里。
 - **Getter 不加 `Get` 前缀，Setter 用 `Set`**：`u.Name()` 不写 `u.GetName()`；赋值用 `u.SetName(...)`。
 - **命名导向**：函数 / 方法用动词（`Create` / `RotateKey` / `ListAgents`），结构体用名词（`Provider` / `AgentService`），接口用行为 + `-er` 后缀（`Store` / `Reader` / `Resolver`）。
-- **module 路径**：`github.com/Karlsk/go-hify`（= 仓库路径，Go 惯例）；本文档 `hify/...` 形式的 import 为简写，实际写 `github.com/Karlsk/go-hify/...`。
+- **module 路径**：`github.com/Karlsk/murmur`（对外全称 Murmuration，CLI / 包名缩写 `murmur`）；本文档 `hify/...` 形式的 import 为简写，实际写 `github.com/Karlsk/murmur/...`。
 
 ### 包结构
 
 ```
-cmd/hify/main.go              # 入口：加载配置 + 调 app.Run（~15 行，无装配细节）
+cmd/murmur/main.go            # 入口：加载配置 + 调 app.Run（~15 行，无装配细节）
 internal/
 ├── app/                      # 组合根装配：Run(cfg) 集中所有 DI + gin 引擎/中间件/路由/启动
 ├── provider/                 # 模型提供商：API Key 加密存储、连通性探测、模型列表
@@ -405,7 +405,7 @@ func (h *Handler) create(c *gin.Context) {
 - 错误响应一律走 `respond.Fail*` 信封：模块哨兵先 `errors.Is(err, …)` → `respond.Fail(c, 状态码, 哨兵.Error(), err.Error())` 显式映射，通用哨兵与未识别错误走 `respond.FailFromSentinel(c, err)`（自动映射 / 兜底 500）。`error.code` 只能是哨兵的 `Error()` 字符串，禁止裸字符串或原始异常文本上抛。
 - handler 只 import 本模块 `api` + `platform/respond` + gin + net/http（状态码常量），不 import 本模块 `service` / `store`。
 
-**组合根（`cmd/hify/main.go` → `internal/app/server.go`）：** 只装配，无业务。`main.go` 是入口（加载配置 + 调 `app.Run(cfg)` + 处理退出码，~15 行），装配细节集中在 `internal/app/server.go` 的 `Run`——预先拆分、保持 main 精简，装配增长只动 server.go。沿依赖清单自下游而上游，每个模块按 store → service → handler 顺序构建；下游模块 `service.New(...)` 的返回值就是 api 接口，直接作为上游 `service.New(...)` 的入参注入：
+**组合根（`cmd/murmur/main.go` → `internal/app/server.go`）：** 只装配，无业务。`main.go` 是入口（加载配置 + 调 `app.Run(cfg)` + 处理退出码，~15 行），装配细节集中在 `internal/app/server.go` 的 `Run`——预先拆分、保持 main 精简，装配增长只动 server.go。沿依赖清单自下游而上游，每个模块按 store → service → handler 顺序构建；下游模块 `service.New(...)` 的返回值就是 api 接口，直接作为上游 `service.New(...)` 的入参注入：
 
 ```go
 providerStore := providerstore.New(db)

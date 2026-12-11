@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 )
 
 // ResolveLLMConfig 用例：跨模块配置解析的哨兵矩阵 + 解密 round-trip + 无缓存证明。

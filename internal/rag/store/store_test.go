@@ -15,8 +15,8 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
-	"github.com/Karlsk/go-hify/internal/platform/page"
-	ragsvc "github.com/Karlsk/go-hify/internal/rag/service"
+	"github.com/Karlsk/murmur/internal/platform/page"
+	ragsvc "github.com/Karlsk/murmur/internal/rag/service"
 )
 
 // store 测试：sqlmock 注入 mock DB，验证 GORM 生成的 SQL 形态（显式列 / ILIKE 参数

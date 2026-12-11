@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	mcpapi "github.com/Karlsk/go-hify/internal/mcp/api"
-	"github.com/Karlsk/go-hify/internal/platform/tool"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 )
 
 // toolServerRow 构造启 / 停 server 行（stubStore.ListServersByIDs 用）。

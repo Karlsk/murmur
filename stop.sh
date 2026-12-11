@@ -2,7 +2,7 @@
 #
 # stop.sh — 优雅停止 start.sh 启动的后端与前端。
 #
-# 按 logs/hify.pid、logs/web.pid 找进程：SIGTERM → 等待（最多 GRACE 秒）→ 仍存活则 SIGKILL。
+# 按 logs/murmur.pid、logs/web.pid 找进程：SIGTERM → 等待（最多 GRACE 秒）→ 仍存活则 SIGKILL。
 # PID 文件缺失或进程已不在，视为已停止并清理残留文件。
 #
 set -uo pipefail
@@ -57,7 +57,7 @@ stop_pid() {
   rm -f "$pidfile"
 }
 
-stop_pid "后端" "$LOG_DIR/hify.pid"
+stop_pid "后端" "$LOG_DIR/murmur.pid"
 stop_pid "前端" "$LOG_DIR/web.pid"
 
 info "完成"

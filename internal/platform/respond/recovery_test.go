@@ -7,7 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/errs"
 )
 
 // recovery.go 的 panic 兜底测试：普通 panic → 500、ErrAbortHandler 原样 re-panic、

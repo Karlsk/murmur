@@ -15,7 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Karlsk/go-hify/internal/platform/traceid"
+	"github.com/Karlsk/murmur/internal/platform/traceid"
 )
 
 // DefaultSlowThreshold 请求耗时超过该值记 WARN（slow http request）。

@@ -9,8 +9,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	mcpapi "github.com/Karlsk/go-hify/internal/mcp/api"
-	"github.com/Karlsk/go-hify/internal/platform/respond"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
+	"github.com/Karlsk/murmur/internal/platform/respond"
 )
 
 // Handler 持本模块 api 接口（组合根注入 service 实现的管理面面孔）。

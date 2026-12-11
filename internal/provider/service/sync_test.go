@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 )
 
 // SyncModels 用例：5 kind 解析与端点分派、只增改不删（manual 保护 / discovered name 刷新 /

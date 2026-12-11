@@ -22,14 +22,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	mcpapi "github.com/Karlsk/go-hify/internal/mcp/api"
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	"github.com/Karlsk/go-hify/internal/platform/reactloop"
-	"github.com/Karlsk/go-hify/internal/platform/tool"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
-	"github.com/Karlsk/go-hify/internal/platform/traceid"
-	workflowapi "github.com/Karlsk/go-hify/internal/workflow/api"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	"github.com/Karlsk/murmur/internal/platform/reactloop"
+	"github.com/Karlsk/murmur/internal/platform/tool"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	"github.com/Karlsk/murmur/internal/platform/traceid"
+	workflowapi "github.com/Karlsk/murmur/internal/workflow/api"
 )
 
 // execEnv 一次执行测试的装配：svc 持真实执行器（真 client + fake 上游），store stub

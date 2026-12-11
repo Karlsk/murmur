@@ -13,8 +13,8 @@ import (
 	"strings"
 	"sync"
 
-	mcpapi "github.com/Karlsk/go-hify/internal/mcp/api"
-	"github.com/Karlsk/go-hify/internal/platform/tool"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 )
 
 const (

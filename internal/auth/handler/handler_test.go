@@ -10,7 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	authapi "github.com/Karlsk/go-hify/internal/auth/api"
+	authapi "github.com/Karlsk/murmur/internal/auth/api"
 )
 
 // fakeSvc 实现 authapi.AuthService：校验逻辑固定，供中间件与路由测试。

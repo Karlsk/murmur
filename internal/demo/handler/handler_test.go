@@ -13,7 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	demoapi "github.com/Karlsk/go-hify/internal/demo/api"
+	demoapi "github.com/Karlsk/murmur/internal/demo/api"
 )
 
 // handler 测试：httptest 走绑定函数，验证状态码 + respond 信封结构 + 哨兵映射。

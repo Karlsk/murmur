@@ -13,7 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Karlsk/go-hify/internal/platform/traceid"
+	"github.com/Karlsk/murmur/internal/platform/traceid"
 )
 
 // httpmw 测试：RequestID 注入 ctx + 响应头；AccessLog 字段齐全、慢请求 WARN、

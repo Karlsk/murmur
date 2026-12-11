@@ -7,7 +7,7 @@ import (
 	"github.com/eino-contrib/jsonschema"
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/Karlsk/go-hify/internal/platform/tool"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 )
 
 // 本文件是 eino ↔ Hify 类型的唯一转换点（eino 收敛决策的落点）：

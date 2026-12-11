@@ -12,8 +12,8 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
-	demosvc "github.com/Karlsk/go-hify/internal/demo/service"
-	"github.com/Karlsk/go-hify/internal/platform/page"
+	demosvc "github.com/Karlsk/murmur/internal/demo/service"
+	"github.com/Karlsk/murmur/internal/platform/page"
 )
 
 // store 测试：sqlmock 注入 mock DB，验证 GORM 生成的 SQL 形态与错误原样上抛。

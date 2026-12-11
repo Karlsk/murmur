@@ -9,9 +9,9 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/Karlsk/go-hify/internal/platform/page"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
-	providersvc "github.com/Karlsk/go-hify/internal/provider/service"
+	"github.com/Karlsk/murmur/internal/platform/page"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	providersvc "github.com/Karlsk/murmur/internal/provider/service"
 )
 
 var _ providersvc.Store = (*Store)(nil) // 编译期断言：Store 实现了 service.Store

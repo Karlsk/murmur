@@ -12,13 +12,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"gorm.io/gorm"
 
-	agentapi "github.com/Karlsk/go-hify/internal/agent/api"
-	chatapi "github.com/Karlsk/go-hify/internal/chat/api"
-	"github.com/Karlsk/go-hify/internal/platform/authctx"
-	"github.com/Karlsk/go-hify/internal/platform/db"
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	"github.com/Karlsk/go-hify/internal/platform/page"
+	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	chatapi "github.com/Karlsk/murmur/internal/chat/api"
+	"github.com/Karlsk/murmur/internal/platform/authctx"
+	"github.com/Karlsk/murmur/internal/platform/db"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	"github.com/Karlsk/murmur/internal/platform/page"
 )
 
 // newCRUDService 最小装配（无 LLM 交互；脚本不会被触发）。

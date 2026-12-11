@@ -3,7 +3,7 @@ package api
 import (
 	"fmt"
 
-	"github.com/Karlsk/go-hify/internal/platform/schema"
+	"github.com/Karlsk/murmur/internal/platform/schema"
 )
 
 // 本文件是 agent 模块的请求 / 响应契约：binding tag 管字段格式，Validate() 管跨字段规则。

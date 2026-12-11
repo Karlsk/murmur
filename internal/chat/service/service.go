@@ -13,19 +13,19 @@ import (
 
 	"gorm.io/gorm"
 
-	agentapi "github.com/Karlsk/go-hify/internal/agent/api"
-	chatapi "github.com/Karlsk/go-hify/internal/chat/api"
-	mcpapi "github.com/Karlsk/go-hify/internal/mcp/api"
-	"github.com/Karlsk/go-hify/internal/platform/authctx"
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	"github.com/Karlsk/go-hify/internal/platform/logging"
-	"github.com/Karlsk/go-hify/internal/platform/page"
-	platformschema "github.com/Karlsk/go-hify/internal/platform/schema"
-	"github.com/Karlsk/go-hify/internal/platform/tool"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
-	ragapi "github.com/Karlsk/go-hify/internal/rag/api"
-	workflowapi "github.com/Karlsk/go-hify/internal/workflow/api"
+	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	chatapi "github.com/Karlsk/murmur/internal/chat/api"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
+	"github.com/Karlsk/murmur/internal/platform/authctx"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	"github.com/Karlsk/murmur/internal/platform/logging"
+	"github.com/Karlsk/murmur/internal/platform/page"
+	platformschema "github.com/Karlsk/murmur/internal/platform/schema"
+	"github.com/Karlsk/murmur/internal/platform/tool"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	ragapi "github.com/Karlsk/murmur/internal/rag/api"
+	workflowapi "github.com/Karlsk/murmur/internal/workflow/api"
 )
 
 // Store 数据层接口：定义在消费方（本包），store 包实现，组合根注入——依赖倒置。

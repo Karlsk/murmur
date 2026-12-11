@@ -11,13 +11,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"gorm.io/gorm"
 
-	agentapi "github.com/Karlsk/go-hify/internal/agent/api"
-	mcpapi "github.com/Karlsk/go-hify/internal/mcp/api"
-	"github.com/Karlsk/go-hify/internal/platform/cache"
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	"github.com/Karlsk/go-hify/internal/platform/page"
-	"github.com/Karlsk/go-hify/internal/platform/schema"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
+	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
+	"github.com/Karlsk/murmur/internal/platform/cache"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/page"
+	"github.com/Karlsk/murmur/internal/platform/schema"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 )
 
 // service 测试：stub 本模块 Store / provider 的 ModelService / cacheManager，

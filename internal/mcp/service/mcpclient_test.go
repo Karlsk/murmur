@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	mcpapi "github.com/Karlsk/go-hify/internal/mcp/api"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
 )
 
 // memSession 起一个内存 MCP server（register 注册工具）并返回完成 initialize 握手

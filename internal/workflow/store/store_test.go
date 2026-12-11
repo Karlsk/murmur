@@ -14,7 +14,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
-	workflowsvc "github.com/Karlsk/go-hify/internal/workflow/service"
+	workflowsvc "github.com/Karlsk/murmur/internal/workflow/service"
 )
 
 // store 测试：sqlmock 注入 mock DB，验证 GORM 生成的 SQL 形态（显式列 / WHERE /

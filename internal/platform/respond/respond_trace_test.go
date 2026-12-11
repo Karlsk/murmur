@@ -11,8 +11,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	"github.com/Karlsk/go-hify/internal/platform/traceid"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/traceid"
 )
 
 // 500 路径 trace_id 测试（CLAUDE.md §错误处理：500 类只回 INTERNAL_ERROR + trace_id，

@@ -8,7 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/errs"
 )
 
 // errors.go 的 FailFromSentinel 测试：各通用哨兵 → 状态码映射、未识别 → 500、

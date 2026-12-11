@@ -18,9 +18,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	"github.com/Karlsk/go-hify/internal/platform/traceid"
-	workflowapi "github.com/Karlsk/go-hify/internal/workflow/api"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/traceid"
+	workflowapi "github.com/Karlsk/murmur/internal/workflow/api"
 )
 
 // workflowTimeout 工作流总时长上限（O5：5min；包级变量是测试缝）。防 llm 重试 ×

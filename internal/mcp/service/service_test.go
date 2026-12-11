@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	mcpapi "github.com/Karlsk/go-hify/internal/mcp/api"
-	"github.com/Karlsk/go-hify/internal/platform/cache"
-	"github.com/Karlsk/go-hify/internal/platform/page"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
+	"github.com/Karlsk/murmur/internal/platform/cache"
+	"github.com/Karlsk/murmur/internal/platform/page"
 )
 
 // service 测试：stub 本模块 Store / cacheManager / mcpDialer（stubDialer 在

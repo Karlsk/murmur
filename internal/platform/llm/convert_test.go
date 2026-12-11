@@ -9,7 +9,7 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/Karlsk/go-hify/internal/platform/tool"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 )
 
 // ---- toEinoMessages ----

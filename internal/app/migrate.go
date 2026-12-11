@@ -12,7 +12,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx driver 注册（goose 走 database/sql）
 	"github.com/pressly/goose/v3"
 
-	"github.com/Karlsk/go-hify/internal/platform/config"
+	"github.com/Karlsk/murmur/internal/platform/config"
 )
 
 // RunMigrate 执行迁移子命令：up 应用全部未执行迁移；down 回滚最近一个；status 列出状态。

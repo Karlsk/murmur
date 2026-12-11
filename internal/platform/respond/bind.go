@@ -7,7 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/go-playground/validator/v10"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/errs"
 )
 
 // Validatable 是带跨字段校验的请求体契约：各模块 api/schema.go 的 Req 实现 Validate()。

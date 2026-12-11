@@ -7,7 +7,7 @@ package api
 import (
 	"context"
 
-	"github.com/Karlsk/go-hify/internal/platform/tool"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 )
 
 // MCPServerService 管理面接口：mcp handler 消费（CRUD + Discover + RunTool）。

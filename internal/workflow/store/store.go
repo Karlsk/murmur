@@ -13,7 +13,7 @@ import (
 
 	"gorm.io/gorm"
 
-	workflowsvc "github.com/Karlsk/go-hify/internal/workflow/service"
+	workflowsvc "github.com/Karlsk/murmur/internal/workflow/service"
 )
 
 // select* 显式列清单（禁 SELECT *：GORM 默认 Find 发 SELECT * 文本，仓规禁止；

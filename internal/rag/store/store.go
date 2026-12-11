@@ -10,8 +10,8 @@ import (
 	"github.com/pgvector/pgvector-go"
 	"gorm.io/gorm"
 
-	"github.com/Karlsk/go-hify/internal/platform/page"
-	ragsvc "github.com/Karlsk/go-hify/internal/rag/service"
+	"github.com/Karlsk/murmur/internal/platform/page"
+	ragsvc "github.com/Karlsk/murmur/internal/rag/service"
 )
 
 // 显式列清单（禁 SELECT *）。content 是大文本列（自动 TOAST），仅详情路径取——

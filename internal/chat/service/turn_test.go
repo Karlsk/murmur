@@ -15,13 +15,13 @@ import (
 	"github.com/cloudwego/eino/schema"
 	"github.com/stretchr/testify/assert"
 
-	agentapi "github.com/Karlsk/go-hify/internal/agent/api"
-	chatapi "github.com/Karlsk/go-hify/internal/chat/api"
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
-	ragapi "github.com/Karlsk/go-hify/internal/rag/api"
-	workflowapi "github.com/Karlsk/go-hify/internal/workflow/api"
+	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	chatapi "github.com/Karlsk/murmur/internal/chat/api"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	ragapi "github.com/Karlsk/murmur/internal/rag/api"
+	workflowapi "github.com/Karlsk/murmur/internal/workflow/api"
 )
 
 // happyScript 两个文本 delta + 尾帧 usage/finish；只允许被调一次。

@@ -12,9 +12,9 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
-	"github.com/Karlsk/go-hify/internal/platform/cache"
-	"github.com/Karlsk/go-hify/internal/platform/page"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
+	"github.com/Karlsk/murmur/internal/platform/cache"
+	"github.com/Karlsk/murmur/internal/platform/page"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 )
 
 // service 层测试：手写内存 Store（含错误注入与调用计数）+ miniredis 跑真实 cache.Cache 路径，

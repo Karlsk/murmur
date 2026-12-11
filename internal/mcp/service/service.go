@@ -15,9 +15,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 
-	mcpapi "github.com/Karlsk/go-hify/internal/mcp/api"
-	"github.com/Karlsk/go-hify/internal/platform/cache"
-	"github.com/Karlsk/go-hify/internal/platform/page"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
+	"github.com/Karlsk/murmur/internal/platform/cache"
+	"github.com/Karlsk/murmur/internal/platform/page"
 )
 
 // Store 数据层接口：定义在消费方（本包），store 包实现，组合根注入——依赖倒置。

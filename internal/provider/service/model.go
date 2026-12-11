@@ -3,7 +3,7 @@ package service
 import (
 	"time"
 
-	"github.com/Karlsk/go-hify/internal/platform/db"
+	"github.com/Karlsk/murmur/internal/platform/db"
 )
 
 // Provider 提供商配置（GORM 实体，模块私有，禁止跨模块）；表结构见 migrations/00002_provider.sql。

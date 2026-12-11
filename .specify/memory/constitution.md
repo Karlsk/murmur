@@ -147,12 +147,12 @@ mcp / auth 各一个模块，共享基建下沉 platform。业务代码全部放
 - 部署：Docker Compose 单机 2C4G，4 常驻容器（nginx / hify / postgres / redis）
   + 1 定时备份容器；唯一对外暴露 nginx 443，其余走 compose 内部网络；
   部署细节以 [deploy/README.md](../../deploy/README.md) 为准。
-- 入口精简：`cmd/hify/main.go` ~15 行（加载配置 + 调 app.Run）；装配集中在
+- 入口精简：`cmd/murmur/main.go` ~15 行（加载配置 + 调 app.Run）；装配集中在
   `internal/app/server.go` 的 Run，沿依赖清单自下游而上游构建。
 - 命名规范（Go 标准）：包名 = 目录名全小写；跨包 import 用
   `<module><layer>` 别名（`providerapi` / `providersvc` / `providerstore`）；
   缩写词全大写/全小写（`UserID` 禁止 `UserId`）；Getter 不加 `Get` 前缀；
-  module 路径 `github.com/Karlsk/go-hify`。
+  module 路径 `github.com/Karlsk/murmur`（对外全称 Murmuration，CLI / 包名缩写 `murmur`）。
 - 接口规范：统一前缀 `/api/v1`；RESTful 资源路径多词 kebab-case；
   非 crud 动作用 `/动词` 子路径；分页按资源增长性选游标或偏移；
   详见 CLAUDE.md《接口规范》。

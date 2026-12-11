@@ -9,9 +9,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	agentapi "github.com/Karlsk/go-hify/internal/agent/api"
-	"github.com/Karlsk/go-hify/internal/platform/respond"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
+	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	"github.com/Karlsk/murmur/internal/platform/respond"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 )
 
 // Handler 持本模块 api 接口（组合根注入 service 实现）。

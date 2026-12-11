@@ -8,8 +8,8 @@ import (
 
 	"gorm.io/gorm"
 
-	chatapi "github.com/Karlsk/go-hify/internal/chat/api"
-	chatsvc "github.com/Karlsk/go-hify/internal/chat/service"
+	chatapi "github.com/Karlsk/murmur/internal/chat/api"
+	chatsvc "github.com/Karlsk/murmur/internal/chat/service"
 )
 
 var _ chatsvc.Store = (*Store)(nil) // 编译期断言：Store 实现了 service.Store

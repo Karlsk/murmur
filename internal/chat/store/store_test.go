@@ -12,8 +12,8 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
-	chatapi "github.com/Karlsk/go-hify/internal/chat/api"
-	chatsvc "github.com/Karlsk/go-hify/internal/chat/service"
+	chatapi "github.com/Karlsk/murmur/internal/chat/api"
+	chatsvc "github.com/Karlsk/murmur/internal/chat/service"
 )
 
 // store 测试：sqlmock 注入 mock DB，验证 GORM 生成的 SQL 形态（显式列 / keyset 行值比较 / 排序）。

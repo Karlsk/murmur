@@ -10,8 +10,8 @@ import (
 
 	"gorm.io/gorm"
 
-	demoapi "github.com/Karlsk/go-hify/internal/demo/api"
-	"github.com/Karlsk/go-hify/internal/platform/page"
+	demoapi "github.com/Karlsk/murmur/internal/demo/api"
+	"github.com/Karlsk/murmur/internal/platform/page"
 )
 
 // Store 数据层接口：定义在消费方（本包），store 包实现，组合根注入——依赖倒置。

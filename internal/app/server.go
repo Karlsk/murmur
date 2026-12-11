@@ -1,6 +1,6 @@
 // Package app 是 Hify 的组合根装配层（CLAUDE.md §组合根）。
 //
-// cmd/hify/main.go 仅加载配置 + 调用 [Run] + 处理退出码（~15 行）；
+// cmd/murmur/main.go 仅加载配置 + 调用 [Run] + 处理退出码（~15 行）；
 // 全部装配逻辑集中在本包 Run：初始化 platform → 自下游而上游组装业务模块 →
 // 构建 gin 引擎 + 中间件 + 路由 → 启动 HTTP 服务。
 // 从第一天起保持 main 精简；后续模块充实、装配增长只动本文件，不回流 main.go。
@@ -18,38 +18,38 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	agenthandler "github.com/Karlsk/go-hify/internal/agent/handler"
-	agentsvc "github.com/Karlsk/go-hify/internal/agent/service"
-	agentstore "github.com/Karlsk/go-hify/internal/agent/store"
-	authhandler "github.com/Karlsk/go-hify/internal/auth/handler"
-	authsvc "github.com/Karlsk/go-hify/internal/auth/service"
-	authstore "github.com/Karlsk/go-hify/internal/auth/store"
-	chathandler "github.com/Karlsk/go-hify/internal/chat/handler"
-	chatsvc "github.com/Karlsk/go-hify/internal/chat/service"
-	chatstore "github.com/Karlsk/go-hify/internal/chat/store"
-	demohandler "github.com/Karlsk/go-hify/internal/demo/handler"
-	demosvc "github.com/Karlsk/go-hify/internal/demo/service"
-	demostore "github.com/Karlsk/go-hify/internal/demo/store"
-	mcphandler "github.com/Karlsk/go-hify/internal/mcp/handler"
-	mcpsvc "github.com/Karlsk/go-hify/internal/mcp/service"
-	mcpstore "github.com/Karlsk/go-hify/internal/mcp/store"
-	"github.com/Karlsk/go-hify/internal/platform/cache"
-	"github.com/Karlsk/go-hify/internal/platform/config"
-	"github.com/Karlsk/go-hify/internal/platform/db"
-	"github.com/Karlsk/go-hify/internal/platform/httpmw"
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	"github.com/Karlsk/go-hify/internal/platform/logging"
-	"github.com/Karlsk/go-hify/internal/platform/redisx"
-	"github.com/Karlsk/go-hify/internal/platform/respond"
-	providerhandler "github.com/Karlsk/go-hify/internal/provider/handler"
-	providersvc "github.com/Karlsk/go-hify/internal/provider/service"
-	providerstore "github.com/Karlsk/go-hify/internal/provider/store"
-	raghandler "github.com/Karlsk/go-hify/internal/rag/handler"
-	ragsvc "github.com/Karlsk/go-hify/internal/rag/service"
-	ragstore "github.com/Karlsk/go-hify/internal/rag/store"
-	workflowhandler "github.com/Karlsk/go-hify/internal/workflow/handler"
-	workflowsvc "github.com/Karlsk/go-hify/internal/workflow/service"
-	workflowstore "github.com/Karlsk/go-hify/internal/workflow/store"
+	agenthandler "github.com/Karlsk/murmur/internal/agent/handler"
+	agentsvc "github.com/Karlsk/murmur/internal/agent/service"
+	agentstore "github.com/Karlsk/murmur/internal/agent/store"
+	authhandler "github.com/Karlsk/murmur/internal/auth/handler"
+	authsvc "github.com/Karlsk/murmur/internal/auth/service"
+	authstore "github.com/Karlsk/murmur/internal/auth/store"
+	chathandler "github.com/Karlsk/murmur/internal/chat/handler"
+	chatsvc "github.com/Karlsk/murmur/internal/chat/service"
+	chatstore "github.com/Karlsk/murmur/internal/chat/store"
+	demohandler "github.com/Karlsk/murmur/internal/demo/handler"
+	demosvc "github.com/Karlsk/murmur/internal/demo/service"
+	demostore "github.com/Karlsk/murmur/internal/demo/store"
+	mcphandler "github.com/Karlsk/murmur/internal/mcp/handler"
+	mcpsvc "github.com/Karlsk/murmur/internal/mcp/service"
+	mcpstore "github.com/Karlsk/murmur/internal/mcp/store"
+	"github.com/Karlsk/murmur/internal/platform/cache"
+	"github.com/Karlsk/murmur/internal/platform/config"
+	"github.com/Karlsk/murmur/internal/platform/db"
+	"github.com/Karlsk/murmur/internal/platform/httpmw"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	"github.com/Karlsk/murmur/internal/platform/logging"
+	"github.com/Karlsk/murmur/internal/platform/redisx"
+	"github.com/Karlsk/murmur/internal/platform/respond"
+	providerhandler "github.com/Karlsk/murmur/internal/provider/handler"
+	providersvc "github.com/Karlsk/murmur/internal/provider/service"
+	providerstore "github.com/Karlsk/murmur/internal/provider/store"
+	raghandler "github.com/Karlsk/murmur/internal/rag/handler"
+	ragsvc "github.com/Karlsk/murmur/internal/rag/service"
+	ragstore "github.com/Karlsk/murmur/internal/rag/store"
+	workflowhandler "github.com/Karlsk/murmur/internal/workflow/handler"
+	workflowsvc "github.com/Karlsk/murmur/internal/workflow/service"
+	workflowstore "github.com/Karlsk/murmur/internal/workflow/store"
 )
 
 // Run 是组合根装配入口，返回非 nil error 表示启动失败（由 main.go 决定退出码）。
@@ -246,7 +246,7 @@ func Run(cfg *config.Config) error {
 	return nil
 }
 
-// version 由构建期 -ldflags 注入（如 -X 'github.com/Karlsk/go-hify/internal/app.version=v1.0.0'），默认 dev。
+// version 由构建期 -ldflags 注入（如 -X 'github.com/Karlsk/murmur/internal/app.version=v1.0.0'），默认 dev。
 var version = "dev"
 
 // logStartup 记录启动 banner：版本 / 端口 / 日志级别 / 预算 / 各 provider 是否已配。

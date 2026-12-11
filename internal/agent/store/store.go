@@ -7,8 +7,8 @@ import (
 
 	"gorm.io/gorm"
 
-	agentsvc "github.com/Karlsk/go-hify/internal/agent/service"
-	"github.com/Karlsk/go-hify/internal/platform/page"
+	agentsvc "github.com/Karlsk/murmur/internal/agent/service"
+	"github.com/Karlsk/murmur/internal/platform/page"
 )
 
 // selectAgent 显式列清单（禁 SELECT *）：agents 无大文本列，此处主要为对齐全仓规范

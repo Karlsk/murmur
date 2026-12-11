@@ -5,7 +5,7 @@ package api
 import (
 	"time"
 
-	"github.com/Karlsk/go-hify/internal/platform/schema"
+	"github.com/Karlsk/murmur/internal/platform/schema"
 )
 
 // ID 约定（对齐 agent/api）：请求侧 FK 用数字（前端把字符串 id 转 Number 后提交），

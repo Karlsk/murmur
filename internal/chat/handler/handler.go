@@ -13,12 +13,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	agentapi "github.com/Karlsk/go-hify/internal/agent/api"
-	chatapi "github.com/Karlsk/go-hify/internal/chat/api"
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	"github.com/Karlsk/go-hify/internal/platform/respond"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
-	workflowapi "github.com/Karlsk/go-hify/internal/workflow/api"
+	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	chatapi "github.com/Karlsk/murmur/internal/chat/api"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	"github.com/Karlsk/murmur/internal/platform/respond"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	workflowapi "github.com/Karlsk/murmur/internal/workflow/api"
 )
 
 const (

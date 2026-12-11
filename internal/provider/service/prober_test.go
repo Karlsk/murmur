@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 )
 
 // 探测引擎用例：kind 分发（URL / 认证头）、HTTP 结果分类、body 解析、DEGRADED 状态机纯函数。

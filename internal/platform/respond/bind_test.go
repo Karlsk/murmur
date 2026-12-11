@@ -11,7 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/errs"
 )
 
 // respond 的绑定/校验测试：BindJSON/BindQuery/BindUri 三通道 + Validate 路径 + tagName。

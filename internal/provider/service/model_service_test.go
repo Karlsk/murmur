@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 )
 
 // ModelService 用例：CRUD、来源固定 manual、详情缓存失效（含换绑双失效）、哨兵翻译。

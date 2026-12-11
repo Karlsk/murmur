@@ -9,9 +9,9 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
-	"github.com/Karlsk/go-hify/internal/rag/api"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	"github.com/Karlsk/murmur/internal/rag/api"
 	"github.com/pgvector/pgvector-go"
 )
 

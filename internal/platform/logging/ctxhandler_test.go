@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Karlsk/go-hify/internal/platform/traceid"
+	"github.com/Karlsk/murmur/internal/platform/traceid"
 )
 
 // traceHandler 测试：ctx 带 trace_id → 记录自动追加字段；不带 → 不追加；

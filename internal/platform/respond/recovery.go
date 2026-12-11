@@ -7,7 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/errs"
 )
 
 // Recovery 是兜底 panic 中间件：挂在中间件链最外层（main.go 里 r.Use(respond.Recovery())），

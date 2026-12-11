@@ -8,8 +8,8 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	mcpsvc "github.com/Karlsk/go-hify/internal/mcp/service"
-	"github.com/Karlsk/go-hify/internal/platform/page"
+	mcpsvc "github.com/Karlsk/murmur/internal/mcp/service"
+	"github.com/Karlsk/murmur/internal/platform/page"
 )
 
 // selectServer / selectTool 显式列清单（禁 SELECT *，仓规 + 防加列耦合）。

@@ -1,7 +1,7 @@
 package service
 
 import (
-	"github.com/Karlsk/go-hify/internal/platform/db"
+	"github.com/Karlsk/murmur/internal/platform/db"
 )
 
 // Agent 对应 agents 表：Agent 配置 = 身份定义（name / description / system_prompt）

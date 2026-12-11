@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	agentapi "github.com/Karlsk/go-hify/internal/agent/api"
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
+	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 )
 
 // handler 测试：httptest 走绑定函数，验证状态码 + respond 信封结构 + 哨兵映射

@@ -14,10 +14,10 @@ import (
 	"log/slog"
 	"strconv"
 
-	agentapi "github.com/Karlsk/go-hify/internal/agent/api"
-	mcpapi "github.com/Karlsk/go-hify/internal/mcp/api"
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	"github.com/Karlsk/go-hify/internal/platform/tool"
+	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 )
 
 // loadToolRegistry 按绑定工具构造 Registry；nil = 无工具（原路径语义：不查 mcp、

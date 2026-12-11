@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Karlsk/go-hify/internal/platform/config"
+	"github.com/Karlsk/murmur/internal/platform/config"
 )
 
 // printBanner 打印启动 banner 到 stdout——给人看的「框形信息块」，
@@ -24,7 +24,7 @@ func printBanner(cfg *config.Config) {
 		{"providers", providerList(cfg)},
 	}
 
-	lines := []string{"  Hify  ·  AI Agent Platform"}
+	lines := []string{"  Murmuration (murmur)  ·  AI Agent Platform"}
 	for _, r := range rows {
 		lines = append(lines, "  "+r.k+strings.Repeat(" ", keyCol-len(r.k))+"  "+r.v)
 	}

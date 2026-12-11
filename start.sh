@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# start.sh — 一键启动 Hify 本地开发环境（后端 + 前端均在后台）。
+# start.sh — 一键启动 Murmuration (murmur) 本地开发环境（后端 + 前端均在后台）。
 #
 # 流程：检查 PG/Redis → 构建后端 → 后台启动 → 轮询健康 → 后台启动前端 → 退出。
-# 产物：logs/hify.pid、logs/web.pid（供 stop.sh 优雅停止）；
-#       logs/hify.start.log（后端日志）、logs/web.dev.log（前端日志）。
+# 产物：logs/murmur.pid、logs/web.pid（供 stop.sh 优雅停止）；
+#       logs/murmur.start.log（后端日志）、logs/web.dev.log（前端日志）。
 # 任一步骤失败即停止并提示，并清理已启动的进程；成功后两个进程独立后台运行。
 # 停止：./stop.sh
 #
@@ -26,10 +26,10 @@ warn() { printf "%s!!%s %s\n" "$YELLOW" "$NC" "$*"; }
 die()  { printf "%serror:%s %s\n" "$RED" "$NC" "$*" >&2; exit 1; }
 
 LOG_DIR="$ROOT_DIR/logs"
-BACKEND_BIN="$ROOT_DIR/bin/hify"
-BACKEND_LOG="$LOG_DIR/hify.start.log"
+BACKEND_BIN="$ROOT_DIR/bin/murmur"
+BACKEND_LOG="$LOG_DIR/murmur.start.log"
 WEB_LOG="$LOG_DIR/web.dev.log"
-BACKEND_PIDFILE="$LOG_DIR/hify.pid"
+BACKEND_PIDFILE="$LOG_DIR/murmur.pid"
 WEB_PIDFILE="$LOG_DIR/web.pid"
 WEB_PORT=5173 # 与 web/vite.config.ts 的 server.port 一致；改端口时同步
 
@@ -84,9 +84,9 @@ info "检查 Redis (${redis_host}:${redis_port})…"
 check_port "$redis_host" "$redis_port" || die "Redis 不可达：${redis_host}:${redis_port} 连不上。请先启动 Redis（端口 ${redis_port}）。"
 
 # ---- 2. 构建后端 ----
-info "构建后端 (go build -o bin/hify ./cmd/hify)…"
+info "构建后端 (go build -o bin/murmur ./cmd/murmur)…"
 mkdir -p bin logs
-go build -o "$BACKEND_BIN" ./cmd/hify || die "后端构建失败（go build 返回非零）"
+go build -o "$BACKEND_BIN" ./cmd/murmur || die "后端构建失败（go build 返回非零）"
 
 # ---- 3. 后台启动后端 ----
 info "后台启动后端 → ${BACKEND_LOG}"

@@ -1,8 +1,8 @@
 package service
 
 import (
-	chatapi "github.com/Karlsk/go-hify/internal/chat/api"
-	"github.com/Karlsk/go-hify/internal/platform/db"
+	chatapi "github.com/Karlsk/murmur/internal/chat/api"
+	"github.com/Karlsk/murmur/internal/platform/db"
 )
 
 // Conversation 会话头（GORM 实体，模块私有，禁止跨模块）：一行 = 一次持续对话，

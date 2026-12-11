@@ -15,8 +15,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 )
 
 // discoveredModel 归一后的上游模型条目（各 kind 响应解析成同一形态再入库）。

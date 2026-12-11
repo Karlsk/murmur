@@ -14,7 +14,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/Karlsk/go-hify/internal/platform/redisx"
+	"github.com/Karlsk/murmur/internal/platform/redisx"
 )
 
 // 缓存名（配置类缓存，静态低频变更）。业务模块用对应常量调 Get/Set/Delete。

@@ -12,8 +12,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
-	authapi "github.com/Karlsk/go-hify/internal/auth/api"
-	"github.com/Karlsk/go-hify/internal/platform/authctx"
+	authapi "github.com/Karlsk/murmur/internal/auth/api"
+	"github.com/Karlsk/murmur/internal/platform/authctx"
 )
 
 // stubStore 内存版 Store：只覆写用得到的方法（Go 小接口惯例）。

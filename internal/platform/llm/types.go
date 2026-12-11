@@ -1,7 +1,7 @@
 package llm
 
 import (
-	"github.com/Karlsk/go-hify/internal/platform/tool"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 )
 
 // 本文件是 platform/llm 的公开消息模型：chat / workflow 等消费方组装上下文与

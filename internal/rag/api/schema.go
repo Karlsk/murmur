@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Karlsk/go-hify/internal/platform/schema"
+	"github.com/Karlsk/murmur/internal/platform/schema"
 )
 
 // 应用层常量（spec 03 §2；与 DB CHECK / 前端约束对齐，漂移即坏）。

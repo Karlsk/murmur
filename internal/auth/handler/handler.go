@@ -8,9 +8,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	authapi "github.com/Karlsk/go-hify/internal/auth/api"
-	"github.com/Karlsk/go-hify/internal/platform/authctx"
-	"github.com/Karlsk/go-hify/internal/platform/respond"
+	authapi "github.com/Karlsk/murmur/internal/auth/api"
+	"github.com/Karlsk/murmur/internal/platform/authctx"
+	"github.com/Karlsk/murmur/internal/platform/respond"
 )
 
 // Handler 持有本模块 api 接口（组合根注入 service 实现）。

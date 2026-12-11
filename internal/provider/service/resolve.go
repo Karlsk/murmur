@@ -10,8 +10,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 )
 
 // ResolveLLMConfig 取一次 LLM 调用的 provider 侧配置。

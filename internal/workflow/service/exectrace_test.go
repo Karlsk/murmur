@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	workflowapi "github.com/Karlsk/go-hify/internal/workflow/api"
+	workflowapi "github.com/Karlsk/murmur/internal/workflow/api"
 )
 
 // logCapture 捕获 slog 记录（slog.Handler 最小实现；测试期 SetDefault，结束恢复）。

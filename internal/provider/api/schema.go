@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Karlsk/go-hify/internal/platform/schema"
+	"github.com/Karlsk/murmur/internal/platform/schema"
 )
 
 // Kind 提供商类型枚举（text + CHECK，见 migrations/00002_provider.sql 与 00010 的约束重建）。

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 )
 
 // ProviderService 用例：CRUD、哨兵翻译、加密落库、缓存命中 / 失效矩阵、内存筛选分页。

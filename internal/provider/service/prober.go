@@ -17,8 +17,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Karlsk/go-hify/internal/platform/llm"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 )
 
 // 探测参数（db_model.md §2.3：阈值是包内常量，暂不进配置）。

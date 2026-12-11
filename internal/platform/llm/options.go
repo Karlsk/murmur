@@ -5,7 +5,7 @@ import (
 
 	"github.com/cloudwego/eino/components/model"
 
-	"github.com/Karlsk/go-hify/internal/platform/tool"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 )
 
 // CallOptions 单次 LLM 调用的可选参数（工具 + 生成参数）。

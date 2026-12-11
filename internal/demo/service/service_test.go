@@ -10,8 +10,8 @@ import (
 
 	"gorm.io/gorm"
 
-	demoapi "github.com/Karlsk/go-hify/internal/demo/api"
-	"github.com/Karlsk/go-hify/internal/platform/page"
+	demoapi "github.com/Karlsk/murmur/internal/demo/api"
+	"github.com/Karlsk/murmur/internal/platform/page"
 )
 
 // service 测试：stub 本模块 Store 接口，验证 CRUD 编排、哨兵错误翻译（边界处）、

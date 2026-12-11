@@ -11,8 +11,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Karlsk/go-hify/internal/platform/respond"
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
+	"github.com/Karlsk/murmur/internal/platform/respond"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 )
 
 // Handler 持本模块两个 api 接口（组合根注入 service 实现）；一个 Handler 挂全部 12 条路由，

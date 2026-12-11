@@ -18,11 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	providerapi "github.com/Karlsk/go-hify/internal/provider/api"
-	ragapi "github.com/Karlsk/go-hify/internal/rag/api"
-	"github.com/Karlsk/go-hify/internal/platform/errs"
-	"github.com/Karlsk/go-hify/internal/platform/page"
-	workflowapi "github.com/Karlsk/go-hify/internal/workflow/api"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	ragapi "github.com/Karlsk/murmur/internal/rag/api"
+	"github.com/Karlsk/murmur/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/page"
+	workflowapi "github.com/Karlsk/murmur/internal/workflow/api"
 )
 
 // ---- 下游 stub（内嵌接口、只覆写 Get，小接口惯例）----

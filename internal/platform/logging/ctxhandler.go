@@ -4,7 +4,7 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/Karlsk/go-hify/internal/platform/traceid"
+	"github.com/Karlsk/murmur/internal/platform/traceid"
 )
 
 // AttrTraceID 是 trace_id 日志字段名：traceHandler 与调用方显式传入共用此 key，

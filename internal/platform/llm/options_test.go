@@ -5,7 +5,7 @@ import (
 
 	"github.com/cloudwego/eino/components/model"
 
-	"github.com/Karlsk/go-hify/internal/platform/tool"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 )
 
 func TestCallOptionsEinoOptionsNil(t *testing.T) {

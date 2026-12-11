@@ -7,8 +7,8 @@ import (
 
 	"gorm.io/gorm"
 
-	demosvc "github.com/Karlsk/go-hify/internal/demo/service"
-	"github.com/Karlsk/go-hify/internal/platform/page"
+	demosvc "github.com/Karlsk/murmur/internal/demo/service"
+	"github.com/Karlsk/murmur/internal/platform/page"
 )
 
 var _ demosvc.Store = (*Store)(nil) // 编译期断言：Store 实现了 service.Store

@@ -13,9 +13,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
-	authapi "github.com/Karlsk/go-hify/internal/auth/api"
-	"github.com/Karlsk/go-hify/internal/platform/authctx"
-	"github.com/Karlsk/go-hify/internal/platform/redisx"
+	authapi "github.com/Karlsk/murmur/internal/auth/api"
+	"github.com/Karlsk/murmur/internal/platform/authctx"
+	"github.com/Karlsk/murmur/internal/platform/redisx"
 )
 
 // Store 数据层接口：定义在消费方（本包），store 包实现，组合根注入——依赖倒置。
