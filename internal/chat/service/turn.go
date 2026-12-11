@@ -578,15 +578,16 @@ func toolRowRef(toolCalls []map[string]any) (id, name string) {
 }
 
 // marshalArgs 历史 tool_calls 的 args（jsonb 反序列化的 map）→ json.RawMessage；
-// 空 / 非法值返 nil（无参形态）。
+// 空 / 非法值归一为 "{}"（OpenAI / Claude / Gemini / Ollama 均要求合法 JSON 对象字符串；
+// 返 nil 会让底层 SDK 以 omitempty 省略 arguments 字段，触发上游 400）。
 func marshalArgs(v any) json.RawMessage {
 	m, ok := v.(map[string]any)
 	if !ok || len(m) == 0 {
-		return nil
+		return json.RawMessage("{}")
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
-		return nil
+		return json.RawMessage("{}")
 	}
 	return b
 }

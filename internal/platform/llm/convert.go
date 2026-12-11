@@ -3,6 +3,7 @@ package llm
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/eino-contrib/jsonschema"
 	"github.com/cloudwego/eino/schema"
@@ -49,13 +50,19 @@ func toEinoMessage(m *Message) *schema.Message {
 }
 
 // toEinoToolCall 统一调用请求 → eino FunctionCall 形态（Arguments 是 JSON 字符串）。
+// 空 / 全空白兜底为 "{}"：OpenAI 兼容接口要求 tool_calls[].function.arguments 必传
+// （空串会被底层 SDK 的 omitempty 省略而报 400），Claude / Gemini / Ollama 亦要求合法 JSON 对象。
 func toEinoToolCall(tc tool.ToolCall) schema.ToolCall {
+	args := string(tc.Arguments)
+	if strings.TrimSpace(args) == "" {
+		args = "{}"
+	}
 	return schema.ToolCall{
 		ID:   tc.ID,
 		Type: "function",
 		Function: schema.FunctionCall{
 			Name:      tc.Name,
-			Arguments: string(tc.Arguments),
+			Arguments: args,
 		},
 	}
 }

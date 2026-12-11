@@ -326,16 +326,22 @@ func TestToLLMMessageVariants(t *testing.T) {
 	assert.Equal(t, "call_9", tm.ToolCallID)
 	assert.Equal(t, "q", tm.ToolName)
 
-	// assistant + tool_calls → 统一 ToolCall（Arguments 为 json.RawMessage）
+	// assistant + tool_calls → 统一 ToolCall（Arguments 为 json.RawMessage；无参 {} / nil 归一为 "{}"）
 	am := toLLMMessage(&Message{
-		Role:      chatapi.RoleAssistant,
-		Content:   "",
-		ToolCalls: []map[string]any{{"id": "c1", "tool": "q", "args": map[string]any{"a": 1}}},
+		Role:    chatapi.RoleAssistant,
+		Content: "",
+		ToolCalls: []map[string]any{
+			{"id": "c1", "tool": "q", "args": map[string]any{"a": 1}},
+			{"id": "c2", "tool": "health", "args": map[string]any{}},
+			{"id": "c3", "tool": "ping"},
+		},
 	})
-	if assert.Len(t, am.ToolCalls, 1) {
+	if assert.Len(t, am.ToolCalls, 3) {
 		assert.Equal(t, "c1", am.ToolCalls[0].ID)
 		assert.Equal(t, "q", am.ToolCalls[0].Name)
 		assert.JSONEq(t, `{"a":1}`, string(am.ToolCalls[0].Arguments))
+		assert.Equal(t, `{}`, string(am.ToolCalls[1].Arguments))
+		assert.Equal(t, `{}`, string(am.ToolCalls[2].Arguments))
 	}
 
 	// 未知 role 按 assistant 兜底

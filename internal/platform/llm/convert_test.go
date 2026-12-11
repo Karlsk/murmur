@@ -58,6 +58,27 @@ func TestToEinoMessageUnknownRole(t *testing.T) {
 	}
 }
 
+// 空 / nil / 全空白 Arguments 必须归一为 "{}"，避免 OpenAI 兼容接口因 omitempty 省略 arguments 报 400。
+func TestToEinoToolCallEmptyArgumentsDefaultsToEmptyObject(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  json.RawMessage
+	}{
+		{"nil", nil},
+		{"empty", json.RawMessage("")},
+		{"whitespace", json.RawMessage("   \t\n ")},
+		{"empty_object", json.RawMessage("{}")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := toEinoToolCall(tool.ToolCall{ID: "call_0", Name: "health", Arguments: tc.raw})
+			if got.Function.Arguments != "{}" {
+				t.Fatalf("Arguments = %q, want %q", got.Function.Arguments, "{}")
+			}
+		})
+	}
+}
+
 // ---- toolDefsToEino ----
 
 func TestToolDefsToEino(t *testing.T) {
