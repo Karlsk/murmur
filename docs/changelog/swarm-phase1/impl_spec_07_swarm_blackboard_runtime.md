@@ -11,7 +11,7 @@
 
 | 能力模块 | 参考代码绝对路径 | 搬迁/参考说明 |
 |---|---|---|
-| 动态 Plan 工具 + 并发子代理任务派发 | `/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/subagent/task_tool.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/subagent/tracker.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/tools/todo_write.go` | 参考多子代理并发追踪器（`Tracker`）、Plan 工具定义与后台任务状态管理 |
+| 动态 Plan 工具（含防作弊状态机）+ 并发子代理任务派发 | `/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/planning/plan.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/tools/plan_write.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/subagent/task_tool.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/subagent/tracker.go` | **直接搬迁防作弊校验**：`plan_write.go`（单次最多允许 1 个 `pending` 直跳 `completed`、禁 `cancelled` 直跳 `completed`、已完成步骤自动保留）、`PlanStore.FormatPlan()` 压缩免疫、多子代理并发 `Tracker` |
 | 动态规划 & `errgroup` 并行派发设计 | `/Users/gaorenjie/Documents/Coding/aiops-workspace/synapse-os/docs/Design/03_SuperAgent动态规划Re-plan与MCP安全护栏网关详细设计.md`（§1 / §2.2） | 参考 `update_investigation_plan`、`dispatch_specialist_workers` 主从上下文隔离返回浓缩摘要 |
 
 ---
@@ -34,7 +34,7 @@
 ### 3.1 暴露给主控（`coordinator`）的 5 个内置原语
 | 工具名 | 参数摘要 | 行为 |
 |---|---|---|
-| `update_plan` | `steps: [{step_key, goal, target_agent_id?, status, reason}]` | 递增 `plan_version` 落库 `swarm_plan_steps`，推送 `plan_updated` 事件；作为 `PinnedMessages` 锚点免受上下文压缩 |
+| `update_plan` | `steps: [{step_key, goal, target_agent_id?, status, reason}]` | 递增 `plan_version` 落库 `swarm_plan_steps`，推送 `plan_updated` 事件；内置搬迁自 `harness9/internal/tools/plan_write.go` 的**防作弊状态机校验**（单次最多允许 1 个 `pending`/新步骤直跳 `done`、`skipped` 禁直跳 `done`、已完成步骤自动保留防幻觉伪造进度）；作为权威锚点免受上下文压缩 |
 | `dispatch_workers` | `tasks: [{step_key, agent_id, instruction}]` | 校验预算 `worker_calls < max_worker_calls` 后用 `errgroup` 并发调用 `CompositeInvoker.Invoke`；每个专家在独立子上下文运行，仅将**浓缩发现 + `evidence_id` 列表**回喂主控 |
 | `update_hypothesis` | `hypothesis_key, statement, status, confidence, supporting_evidences[], refuting_evidences[]` | 写入/更新 `swarm_hypotheses`（维护根因假设演化） |
 | `read_blackboard` | `section (all|findings|hypotheses|evidences)` | 按需查看黑板最新全量或增量状态 |

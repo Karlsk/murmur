@@ -13,6 +13,7 @@
 |---|---|---|
 | 流式事件抽象与子代理进度透传 | `/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/engine/stream.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/hooks/subagent_progress.go` | 参考统一 `EventSink` 与多并发专家事件汇聚推送 |
 | SSE 断线重连与多人旁观回放模式 | `/Users/gaorenjie/Documents/Coding/aiops-workspace/synapse-os/docs/SuperAgent/04_Agent管理_多轮对话_长期记忆与团队协作.md`（§3.3 `LiveTurn`） | 参考内存中按 `runId` 维护有界事件缓冲，先回放历史再无缝订阅实时增量帧（慢订阅者非阻塞丢弃，绝不阻塞主执行） |
+| 实时 SSE 独立交付与 Redis 故障降级 | `/Users/gaorenjie/Documents/Coding/Company/pml-langgraph-agent/docs/valkey-degradation-plan.md` | 参考实时 SSE 推流与回放存储解耦、Redis 故障短超时切进程内降级 |
 | 本仓现有 SSE 规范与聊天管道 | `/Users/gaorenjie/Documents/Coding/Learning/synapse-os-all/internal/chat/handler/`<br>`/Users/gaorenjie/Documents/Coding/Learning/synapse-os-all/internal/chat/service/` | 复用本仓 SSE Header 规范（`X-Accel-Buffering: no` / 无 gzip / 客户端断连管理） |
 
 ---
@@ -33,9 +34,9 @@
 1. **客户端断连不杀后台排障**：
    - `POST /teams/{id}/runs` 启动的执行协程必须使用 `context.WithoutCancel(reqCtx)`（仅受全局 `Shutdown` 或显式 `POST /runs/{runId}/cancel` 中止）；
    - 刷新浏览器或网络抖动仅关闭当前 SSE 订阅者，随后通过 `GET /runs/{runId}/stream` + `Last-Event-ID` 无缝恢复观看，绝不中断正在进行的故障排查！
-2. **慢订阅者隔离**：每个订阅者 channel 设固定缓冲（如 128 帧），满时非阻塞丢弃该慢客户端并提示重连，严禁阻塞 `SwarmOrchestrator` 并发专家执行。
+2. **慢订阅者隔离与实时流/回放解耦**：每个订阅者 channel 设固定缓冲（如 128 帧），满时非阻塞丢弃该慢客户端并提示重连，严禁阻塞 `SwarmOrchestrator` 并发专家执行；**单条 `swarm_trace_events` 写库瞬时失败仅记 WARN，绝不中断当前在线 SSE 实时帧交付**。
 3. **心跳保活**：每 15 秒无业务事件时发送 SSE 注释帧 `: ping\n\n`，防止 nginx / 负载均衡 60s 空闲断流。
-4. **告警 Webhook 幂等防风暴**：支持请求头 `X-Idempotency-Key`（或载荷指纹）经 Redis 60s 去重，避免同一条告警风暴重复拉起几十个并发 `SwarmRun`。
+4. **告警 Webhook 幂等防风暴（带 Redis 故障降级）**：支持请求头 `X-Idempotency-Key`（或载荷指纹）经 Redis 60s 去重（200ms 短超时）；**Redis 不可用时自动降级为有界进程内 TTL Map（上限 10,000 key）继续防风暴，确保告警入口永不因 Redis 抖动返 500**。
 
 ---
 

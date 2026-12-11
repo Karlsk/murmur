@@ -13,6 +13,7 @@
 |---|---|---|
 | Skill 索引与渐进披露 `use_skill` 工具 | `/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/skills/use_skill_tool.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/skills/index.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/skills/skill.go` | **核心直接搬迁**：`use_skill` 工具定义（按 `skill_name` 按需读取全文）、System Prompt 极简目录渲染（只注入 `name + description`，不把全文塞爆提示词） |
 | Skill 数据库资产与内容哈希版本化 | `/Users/gaorenjie/Documents/Coding/Company/pml-langgraph-agent/app/models/agent_assets.py`（`SkillAsset`）<br>`/Users/gaorenjie/Documents/Coding/Company/pml-langgraph-agent/app/api/v1/skills.py` | 参考 DB 为唯一事实源、`content_hash` + `version` 递增语义（不依赖磁盘文件同步） |
+| 系统提示词分层装配 | `/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/context/builder.go` | 参考基础指令 + 技能索引 + 活跃计划的分层组装结构 |
 | 本仓四层模块样板 | `/Users/gaorenjie/Documents/Coding/Learning/synapse-os-all/internal/mcp/{api,service,store,handler}` | 严格复用本仓四层包组织、`respond.Result`、偏移分页与错误映射风格 |
 
 ---

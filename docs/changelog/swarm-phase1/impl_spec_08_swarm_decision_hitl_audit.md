@@ -11,7 +11,7 @@
 
 | 能力模块 | 参考代码绝对路径 | 搬迁/参考说明 |
 |---|---|---|
-| 引擎级生命周期观察者与审批桥接 | `/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/engine/observer.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/engine/permission.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/observability/observer.go` | 参考无侵入 `Observer` 采集全链路事件、审批决策暂停/续跑协议 |
+| 引擎级生命周期观察者、可观测属性与审批超时隔离 | `/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/engine/observer.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/engine/permission.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/engine/tools_exec.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/observability/observer.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/observability/hook.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/observability/attributes.go` | 参考无侵入 `Observer` / `Hook` / `Attributes` 采集全链路事件与 Span 属性、`tools_exec.go` 审批等待与单工具超时 `ctx` 物理隔离 |
 | HITL 中断投影与断点恢复语义 | `/Users/gaorenjie/Documents/Coding/Company/pml-langgraph-agent/app/services/agents/runtime.py`（`project_interrupt`）<br>`/Users/gaorenjie/Documents/Coding/Company/pml-langgraph-agent/app/services/agents/run_tracer.py` | 参考稳定前端审批投影结构与按序 `seq` Trace 事件流 |
 
 ---
@@ -32,10 +32,10 @@
 
 当主控调用 `complete_run` 或任意专家触发 `HookAsk` 时，依次经过以下硬门禁：
 
-### 门禁 1：证据强溯源校验（防幻觉）
+### 门禁 1：证据强溯源校验（防幻觉，严格先于门禁 2 执行）
 - 收集 `complete_run.cited_evidence_ids` 及黑板上所有 `status == confirmed` 假设的 `supporting_evidences`；
 - 调用 `guardrail.ValidateCitations(runID, evidenceIDs)`：
-  - 若存在伪造或不属于本次 Run 的 `evidence_id`，直接向主控返回工具级 `IsError: true`（`EVIDENCE_CITATION_INVALID: 以下 evidence_id 不存在... 请仅引用真实采集证据或标记为 uncertain`），逼迫主控修正，**不许带假证据结案**；
+  - 若存在伪造或不属于本次 Run 的 `evidence_id`，直接向主控返回工具级 `IsError: true`（`EVIDENCE_CITATION_INVALID: 以下 evidence_id 不存在... 请仅引用真实采集证据或标记为 uncertain`），逼迫主控修正，**不许带假证据进入门禁 2（避免浪费 `reviewer` Token）更不许结案**；
   - 若声明了 `team.output_schema`，同时执行严格 JSON 字段与类型校验（复用 `workflow` 的 `validateOutputSchema` 语义）。
 
 ### 门禁 2：变更方案分权评审制衡（`Critique & Veto`）
@@ -48,7 +48,7 @@
 
 ### 门禁 3：HITL 人工审批挂起与断点恢复
 - 触发源：（a）工具层 `GuardrailHook` 返回 `HookAsk`（`approval_type = "tool_call"`）；（b）评审通过的变更方案（`approval_type = "change_plan"`）。
-- 挂起时持久化 `checkpoint_state`（含主控/专家上下文消息序列、待执行工具调用或变更方案、当前 `plan_version` 与剩余预算），推送 `approval_required` SSE 事件；
+- 挂起时持久化 `checkpoint_state`（含主控/专家上下文消息序列、待执行工具调用或变更方案、当前 `plan_version` 与剩余预算），推送 `approval_required` SSE 事件；**审批等待完全脱离单工具超时计时（工具超时仅在批准恢复真正执行工具时重新起算，审批本身受独立 `approval_ttl` 约束，默认 30 分钟）**；
 - 人类调用 `POST /api/v1/swarm/approvals/{approvalId}/decide`：
   - 原子条件更新 `WHERE id = ? AND status = 'pending'`（防止并发重复审批，重复返回 `409 SWARM_APPROVAL_EXPIRED`）；
   - `approve`：注入一次性放行令牌 `ApprovedCallID`（针对 `tool_call`）或标记变更已授权，后台恢复 Run 继续执行并写审计事件 `approval_decided`；

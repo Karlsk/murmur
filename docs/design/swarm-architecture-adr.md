@@ -1,7 +1,7 @@
 # 群体智能运维平台融合架构设计总纲（ADR 与模块契约）
 
 > **文档状态**：定稿（2026-12-11）  
-> **目标代码仓**：`/Users/gaorenjie/Documents/Coding/Learning/synapse-os-all`（基于 `go-hify` Go 1.26 + Gin + PG17/pgvector + Redis + `cloudwego/eino` + MCP Go SDK + Vue 3）  
+> **目标代码仓**：`/Users/gaorenjie/Documents/Coding/Learning/synapse-os-all`（基于 `go-hify` Go 1.26 + Gin + PG17/pgvector + Redis + `cloudwego/eino` + MCP Go SDK + Vue 3；**实际 Go module 名以仓内 `go.mod` 为准：`github.com/Karlsk/murmur`**，Redis 前缀保持 `hify:`）  
 > **定位**：面向企业私有化单租户部署的**群体智能运维平台（Swarm AIOps）**——实现“中心多专家 Agent +（二期）网络设备分布式 Agent”的自组织、协同认知、协同决策、全链路可审计、结果可信闭环。  
 > **上位规范**：严格遵循本仓 [CLAUDE.md](../../CLAUDE.md)《代码组织规范》（四层子包 `api/service/store/handler`、编译器级单向依赖、组合根显式注入、禁止 GORM AutoMigrate）与 [data-model.md](./data-model.md)。
 
@@ -77,12 +77,12 @@ flowchart TB
 
 ### ADR-02：升级 `platform/reactloop` 吸收 `harness9` 核心（近乎原样搬迁内核、剥离本地壳）
 - **背景**：现有 `synapse-os-all/internal/platform/reactloop/loop.go` 工具调用为串行、无上下文压缩、无停滞检测、无工具执行前 Hook 拦截。
-- **决策**：直接搬迁 `harness9` 下列成熟机制至 `internal/platform/reactloop` 与 `internal/platform/tool`：
-  - 并发工具执行（信号量限流 `MaxConcurrentTools` + 单工具超时）：参考 `harness9/internal/engine/agent_loop.go`；
-  - 上下文压缩接口（`TokenBudgetCompactor` + `SlidingWindowCompactor` + `repairOrphanedToolPairs` 双向孤立工具对修复 + `SummarizationCompactor`）：参考 `harness9/internal/memory/{compaction,summarization,token}.go`；
-  - 停滞检测 Nudge（`StallNudge`）与工具大结果卸载（`OffloadHook`）：参考 `harness9/internal/engine/agent_loop.go`、`harness9/internal/hooks/offload.go`；
+- **决策**：直接搬迁 `harness9`（`v2.0.0 / 107f920`）下列成熟机制至 `internal/platform/reactloop` 与 `internal/platform/tool`：
+  - 并发工具执行（信号量限流 `MaxConcurrentTools` + 单工具超时与审批 ctx 隔离）：参考 `harness9/internal/engine/{agent_loop,tools_exec,loop_phases}.go`；
+  - 五档分级渐进式上下文压缩（`ProgressiveCompactor`：60%/70%/80%/95% 分级 offload/摘要/结构化 5 项 `Anchor` 锚点/截断保命 + `repairOrphanedToolPairs` 双向孤立工具对修复）：参考 `harness9/internal/memory/{progressive_compactor,anchor,compaction_offloader,compaction,summarization,token}.go`；
+  - 停滞检测 Nudge（`StallNudge`）、流中途重试与工具大结果卸载（`OffloadHook`）：参考 `harness9/internal/engine/{nudge,retry}.go`、`harness9/internal/hooks/offload.go`；
   - 前置/后置 Hook 拦截链（`Allow / Ask / Deny` 三态决策 + `DangerHook`）：参考 `harness9/internal/hooks/{hook,decision,danger_hook}.go`、`harness9/internal/permission/{hook,rules}.go`；
-  - 流式重试与 Plan 免疫压缩：参考 `harness9/internal/engine/agent_loop.go`、`harness9/internal/planning/{mode,todo}.go`。
+  - 原生 Plan 免疫压缩与防作弊状态机校验：参考 `harness9/internal/planning/plan.go`、`harness9/internal/tools/plan_write.go`。
 - **硬边界**：绝不引入 `harness9` 的 SQLite、本地文件 Plan、TUI、Wails 与自带 LLM SDK；LLM 统一走 `platform/llm`（`eino`），持久化统一走 PG17。
 
 ### ADR-03：集中式 Guarded MCP 护栏与全网同构 `Evidence` 证据机制
@@ -91,8 +91,9 @@ flowchart TB
   1. **最小权限白名单**：仅允许执行当前 Agent 显式绑定的工具集；
   2. **会话安全模式锁**：`SwarmRun` 默认开启 `STRICT_READ_ONLY`（仅放行 `risk_level = L0_READ_ONLY`）；变更执行仅在审批通过并签发一次性放行上下文后允许 `L2_HIGH_CHANGE`；
   3. **参数级正则黑名单**（升级 `harness9/internal/hooks/danger_hook.go`）：即使同一个 CLI/MCP 工具，也按参数规则拦截 `undo`、`reset bgp`、`reboot`、`shutdown`、`rm -rf` 等高危指令；
-  4. **短时只读幂等缓存**：Redis 15s 缓存同参数只读采集（key 遵循 `hify:guardrail:ro:<sha256>`），避免 BGP/路由/拓扑专家重复冲击核心设备；
-  5. **自动证据化（Evidence Grounding）**：每次工具成功执行后自动生成不可变 `evidence` 记录（含 `evidence_id`、`raw_sha256`、原始回显截断/归档、摘要、采集时间、来源 Agent 与 `device_id`），并以 `[evidence_id: ev_xxx]` 注入回喂给 LLM，强制结论引用。
+  4. **短时只读幂等缓存（带 Redis 故障降级）**：Redis 15s 缓存同参数只读采集（key 遵循 `hify:guardrail:ro:<sha256>`，200ms 短超时，Redis 故障自动降级直通不阻断排障）；
+  5. **Fail-Closed 安全红线**：`permission_group_id` 悬空/缺失立即拒绝执行（禁静默降级无审批）；MCP `stdio` 启动命令在拉起子进程前必须二次校验；
+  6. **自动证据化（Evidence Grounding）**：每次工具成功执行后自动生成不可变 `evidence` 记录（含 `evidence_id`、`raw_sha256`、原始回显截断/归档、摘要、采集时间、来源 Agent 与 `device_id`），并以 `[evidence_id: ev_xxx]` 注入回喂给 LLM，强制结论引用。
 
 ### ADR-04：共享认知黑板（Shared Blackboard）与有边界自组织（Bounded Self-Organization）
 - **背景**：纯“主控→子专家返回长文本”会导致跨域线索丢失与盲人摸象；完全无约束的专家互调又会引发死循环与 Token 爆炸。
@@ -104,7 +105,7 @@ flowchart TB
 - **背景**：单脑汇总容易漏掉冲突或盲信有缺陷的变更方案。
 - **决策**：
   1. **冲突检测与定向复核**：当两份 `Finding` 对同一目标实体（如某台 PE/接口）结论矛盾时，主控或内核自动标记冲突并触发定向复核；
-  2. **证据强校验**：最终结案前校验所有 `confirmed` 假设与最终结论引用的 `evidence_id` 均真实存在于本次 Run 的 `swarm_evidences` 表中，杜绝幻觉编造；
+  2. **证据强校验**：最终结案前校验所有 `confirmed` 假设与最终结论引用的 `evidence_id` 均真实存在于本次 Run 的 `tool_evidences` 表中（严格先于 `reviewer` 评审执行），杜绝幻觉编造；
   3. **变更方案独立评审（Critique & Veto）**：凡涉及变更方案输出（如修复 CLI/切流方案），强制经 `role = reviewer` 的评审专家独立检查（依据黑板原始证据核对风险、影响面、回滚方案），评审意见为 `veto` 时退回修改；`approve` 后进入 **HITL 人工审批门禁**（`waiting_approval` 状态，持久化等待人工批准/拒绝）。
 
 ### ADR-06：`AgentInvoker` 位置透明抽象（一期本地、二期无缝接设备端）
@@ -245,8 +246,8 @@ type AgentCard struct {
 
 | 专题目录 | 迁移号段 | 新增/改造核心表 | Spec 数量 | 定位 |
 |---|---|---|---|---|
-| [docs/changelog/swarm-phase1/](../changelog/swarm-phase1/) | `00023` ~ `00029` | `skills`、`agents` 升级 + `agent_skills` + `agent_mcp_servers`、`permission_groups` + `guardrail_rules` + `tool_evidences`、`agent_workflow_tools`、`swarm_teams` + `swarm_team_members`、`swarm_runs` + `swarm_plan_steps` + `swarm_hypotheses` + `swarm_findings` + `swarm_assist_requests`、`swarm_approvals` + `swarm_trace_events` | **13 篇**（9 后端 + 4 前端） | **一期核心**：升级 `reactloop`（搬迁 `harness9`）、专家库、护栏与证据、`task` 型 Workflow 工具化、黑板协同与决策审批审计 |
-| [docs/changelog/swarm-phase2-edge/](../changelog/swarm-phase2-edge/) | `00030` ~ `00032` | `edge_nodes` + `edge_agent_cards`、`edge_capability_tokens` + `edge_action_logs`、`swarm_evidences` 云边扩展列 | **8 篇**（6 后端/边端 + 2 前端） | **二期分布式**：`pkg/swarmproto`、mTLS 双向长连接网关、轻量设备端 `cmd/edge-agent`、零信任令牌与死人开关自动回滚 |
+| [docs/changelog/swarm-phase1/](../changelog/swarm-phase1/) | `00023` ~ `00029` | `skills`、`agents` 升级 + `agent_skills` + `agent_mcp_servers`、`permission_groups` + `guardrail_rules` + `tool_evidences`、`agent_workflow_tools`、`swarm_teams` + `swarm_team_members`、`swarm_runs` + `swarm_plan_steps` + `swarm_hypotheses` + `swarm_findings` + `swarm_assist_requests`、`swarm_approvals` + `swarm_trace_events` | **14 篇**（9 后端 + 4 前端 + 1 全栈对话轨迹） | **一期核心**：升级 `reactloop`（搬迁 `harness9`）、专家库、护栏与证据、`task` 型 Workflow 工具化、黑板协同与决策审批审计、`/chat` 对话全链路轨迹可视化 |
+| [docs/changelog/swarm-phase2-edge/](../changelog/swarm-phase2-edge/) | `00030` ~ `00032` | `edge_nodes` + `edge_heartbeats`、`edge_capability_tokens` + `edge_action_logs`、`tool_evidences` 与 `swarm_runs` 云边扩展列 | **8 篇**（6 后端/边端 + 2 前端） | **二期分布式**：`pkg/swarmproto`、mTLS 双向长连接网关、轻量设备端 `cmd/edge-agent`、零信任令牌与死人开关自动回滚 |
 | [docs/changelog/workflow-alignment/](../changelog/workflow-alignment/) | `00033` ~ `00035` | `workflow_nodes` 类型加宽（`transform`/`foreach`/`parallel`）、`workflow_runs` HITL Checkpoint 列、`sandbox_executions` | **6 篇**（5 后端 + 1 前端） | **Workflow 闭环**：补齐批循环、并行、确定性转换、工作流审批恢复与独立无网代码分析沙箱 Tool |
 
 ---

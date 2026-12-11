@@ -11,7 +11,7 @@
 
 | 能力模块 | 参考代码绝对路径 | 搬迁/参考说明 |
 |---|---|---|
-| Go 并发信号量与保序汇聚模式 | `/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/engine/agent_loop.go`<br>`/Users/gaorenjie/Documents/Coding/Learning/synapse-os-all/internal/platform/reactloop/loop.go`（spec 01 升级后） | 同构的 `errgroup` + 按声明序归集输出 + `ctx` 取消传播 |
+| Go 并发信号量与保序汇聚模式 | `/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/engine/tools_exec.go`<br>`/Users/gaorenjie/Documents/Coding/Learning/synapse-os-all/internal/platform/reactloop/loop.go`（spec 01 升级后） | 同构的 `errgroup` + 按声明序归集输出 + `ctx` 取消传播 |
 | 已有子工作流执行与变量池 | `/Users/gaorenjie/Documents/Coding/Learning/synapse-os-all/internal/workflow/service/{execute,execcontext}.go` | 需为 `execContext` 的 `childRunIDs` 追加并发互斥保护 |
 
 ---

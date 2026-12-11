@@ -51,9 +51,19 @@
 | GET | `/api/v1/swarm/approvals` | 待处理审批列表（`status=pending`） | 200 |
 | POST | `/api/v1/swarm/approvals/{approvalId}/decide` | 人工审批决策（`decision: approve | reject`，触发挂起 Run 恢复或终止） | 200 |
 
+### 1.5 Chat 对话轨迹聚合（`internal/chat`，spec 14）
+| 方法 | 路径 | 语义 | 成功码 |
+|---|---|---|---|
+| GET | `/api/v1/conversations/{id}/messages/{messageId}/trace` | 聚合查询单轮对话轨迹（`executions` 每轮 LLM 耗时/Token + `tool_evidences` 工具/护栏/证据链 + 关联 `workflow_run` / `swarm_run` 摘要） | 200 |
+
 ---
 
 ## 2. 核心 Go 契约 Schema
+
+> **全仓 ID 序列化冻结规则（与 `synapse-os-all` 既有约定严格对齐）**：
+> - **顶层 REST 请求体中的外键 ID**：传数值 `uint64`（与 `agent/api/schema.go` 一致）；
+> - **`workflow` 节点 `jsonb config` 内嵌外键**（如 `model_id`/`workflow_id`）：保持 `,string` 字符串化；
+> - **全部 HTTP 响应体中的 ID**：一律字符串化（`string`），保护前端 JS `2^53` 精度。
 
 ### 2.1 Skills 与升级版 Agent（节选增量字段）
 ```go
@@ -89,7 +99,7 @@ type UpsertPermissionGroupReq struct {
 }
 
 type GuardrailRuleReq struct {
-    ToolPattern string `json:"tool_pattern" binding:"required,max=128"` // 如 "net__*" 或 "*"
+    ToolPattern string `json:"tool_pattern" binding:"required,max=128"` // 同时匹配逻辑名 (<server_name>__<tool> / <tool>) 与运行时派生名 (s{serverID}__<tool> / wf__<slug>)，支持 * 通配
     RiskLevel   string `json:"risk_level" binding:"required,oneof=L0_READ_ONLY L1_LOW_WRITE L2_HIGH_CHANGE"`
     Action      string `json:"action" binding:"required,oneof=allow ask deny"`
     ArgRegex    string `json:"arg_regex" binding:"omitempty,max=512"`   // 正则合法性保存期校验

@@ -23,7 +23,7 @@ erDiagram
     agents ||--o{ swarm_team_members : "RESTRICT 挡删"
     swarm_teams ||--o{ swarm_runs : "弱引用（删战队留审计）"
     swarm_runs ||--o{ swarm_plan_steps : "CASCADE"
-    swarm_runs ||--o{ swarm_evidences : "CASCADE"
+    swarm_runs ||--o{ tool_evidences : "弱引用 run_id（全网统一证据表）"
     swarm_runs ||--o{ swarm_hypotheses : "CASCADE"
     swarm_runs ||--o{ swarm_findings : "CASCADE"
     swarm_runs ||--o{ swarm_assist_requests : "CASCADE"
@@ -183,6 +183,8 @@ CREATE TABLE tool_evidences (
     id                bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     evidence_id       text        NOT NULL,
     run_id            bigint,
+    conversation_id   bigint,
+    message_id        bigint,
     producer_agent_id bigint,
     device_id         text        NOT NULL DEFAULT '',
     source_type       text        NOT NULL
@@ -194,11 +196,13 @@ CREATE TABLE tool_evidences (
     raw_truncated     boolean     NOT NULL DEFAULT false,
     raw_sha256        text        NOT NULL,
     is_error          boolean     NOT NULL DEFAULT false,
+    blocked_reason    text        NOT NULL DEFAULT '',
     duration_ms       integer     NOT NULL DEFAULT 0,
     collected_at      timestamptz NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX uq_tool_evidences_eid ON tool_evidences (evidence_id);
 CREATE INDEX idx_tool_evidences_run_id ON tool_evidences (run_id, id ASC);
+CREATE INDEX idx_tool_evidences_conv_msg ON tool_evidences (conversation_id, message_id, id ASC);
 
 COMMENT ON TABLE guardrail_rules IS '按优先级自上而下匹配：先匹配 tool_pattern（支持 * 通配），再匹配 arg_regex（空串表示匹配任意参数）';
 COMMENT ON TABLE tool_evidences IS '全网同构不可变证据表：每次工具采集自动落盘并颁发 evidence_id，支撑结论溯源与事后审计';
@@ -210,7 +214,7 @@ ALTER TABLE agents DROP CONSTRAINT IF EXISTS fk_agents_permission_group;
 DROP TABLE IF EXISTS permission_groups;
 ```
 
-### 2.4 `00026_agent_workflow_tools.sql`（`task` 型 Workflow 作为 Agent 虚拟工具绑定）
+### 2.4 `00026_agent_workflow_tools.sql`（`task` 型 Workflow 虚拟工具绑定与 `workflow_runs` 对齐）
 
 ```sql
 -- +goose Up
@@ -223,10 +227,26 @@ CREATE TABLE agent_workflow_tools (
 );
 CREATE INDEX idx_agent_workflow_tools_wf_id ON agent_workflow_tools (workflow_id);
 
+-- 加宽 00020 的 workflow_runs.trigger_source CHECK，支持 Agent 工具调用（tool）与群智调用（swarm）
+ALTER TABLE workflow_runs DROP CONSTRAINT IF EXISTS workflow_runs_trigger_source_check;
+ALTER TABLE workflow_runs
+    ADD CONSTRAINT workflow_runs_trigger_source_check
+    CHECK (trigger_source IN ('console','chat','workflow','tool','swarm'));
+
+-- 支撑 spec 14 按 (conversation_id, message_id) 精确查询对话关联工作流轨迹
+CREATE INDEX idx_workflow_runs_conv_msg
+    ON workflow_runs (conversation_id, message_id)
+    WHERE conversation_id IS NOT NULL;
+
 COMMENT ON TABLE  agent_workflow_tools IS 'Agent 绑定已发布的 task 型 Workflow 作为可调用虚拟工具（Option 2）；RESTRICT 防止被引用的 task 工作流被误删';
 COMMENT ON COLUMN agent_workflow_tools.tool_alias IS '可选覆盖工具名 slug；为空时自动按 wf__<workflow_id> 或 slug 生成';
 
 -- +goose Down
+DROP INDEX IF EXISTS idx_workflow_runs_conv_msg;
+ALTER TABLE workflow_runs DROP CONSTRAINT IF EXISTS workflow_runs_trigger_source_check;
+ALTER TABLE workflow_runs
+    ADD CONSTRAINT workflow_runs_trigger_source_check
+    CHECK (trigger_source IN ('console','chat','workflow'));
 DROP TABLE IF EXISTS agent_workflow_tools;
 ```
 
@@ -279,6 +299,7 @@ CREATE TABLE swarm_runs (
     team_name        text        NOT NULL,
     trigger_source   text        NOT NULL CHECK (trigger_source IN ('console','chat','webhook','api')),
     conversation_id  bigint,
+    message_id       bigint,
     safety_mode      text        NOT NULL,
     status           text        NOT NULL DEFAULT 'running'
         CHECK (status IN ('running','waiting_approval','succeeded','failed','cancelled')),
@@ -299,6 +320,7 @@ CREATE TABLE swarm_runs (
 );
 CREATE INDEX idx_swarm_runs_team_created ON swarm_runs (team_id, created_at DESC);
 CREATE INDEX idx_swarm_runs_status ON swarm_runs (status);
+CREATE INDEX idx_swarm_runs_conv_msg ON swarm_runs (conversation_id, message_id);
 
 CREATE TABLE swarm_plan_steps (
     id              bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

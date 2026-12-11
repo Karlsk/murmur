@@ -11,7 +11,7 @@
 
 | 能力模块 | 参考代码绝对路径 | 搬迁/参考说明 |
 |---|---|---|
-| `SubAgent` 隔离引擎构建器 | `/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/subagent/runner.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/subagent/registry.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/subagent/prompt.go` | **直接借鉴核心模式**：`denyTaskHook` 防裸递归、为每次专家调用构造独立隔离的 `tool.Registry` + 专属系统提示词 + 独立 `max_rounds` 预算 |
+| `SubAgent` 隔离引擎与提示词分层装配 | `/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/subagent/runner.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/subagent/registry.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/subagent/prompt.go`<br>`/Users/gaorenjie/Documents/Coding/Goland/harness9/internal/context/builder.go` | **直接借鉴核心模式**：`denyTaskHook` 防裸递归、为每次专家调用构造独立隔离的 `tool.Registry` + 分层系统提示词（基础人设 + Skill 索引 + 黑板摘要）+ 独立 `max_rounds` 预算 |
 | `Team` 编排与发布校验 | `/Users/gaorenjie/Documents/Coding/Company/pml-langgraph-agent/app/api/v1/apps.py`<br>`/Users/gaorenjie/Documents/Coding/Company/pml-langgraph-agent/app/services/agents/assembly.py`（`validate_publish`） | 参考发布前强校验所有引用成员/模型/工具的有效性 |
 | `Swarm` 提示词组装 | `/Users/gaorenjie/Documents/Coding/aiops-workspace/synapse-os/docs/Design/03_SuperAgent动态规划Re-plan与MCP安全护栏网关详细设计.md`（§2.1） | 参考动态把战队旗下所有专家的 `AgentCard`（`name + role + when_to_use`）注入主控提示词 |
 

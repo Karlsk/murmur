@@ -31,9 +31,9 @@
 
 ## 3. 冻结契约
 
-### 3.1 工具集解析语义（Server 并集 + 精细 Tool 白名单）
+### 3.1 工具集解析语义（复用既有 `mcp` Server 并集 + 精细 Tool 白名单）
 - `agents` 允许同时绑定 `mcp_server_ids`（动态全量加载该 Server 下所有启用工具）与 `tool_ids`（精细工具白名单，上限从 `10` 放宽至 `64`）；
-- 最终有效 MCP 工具集 = `Tools(mcp_server_ids) ∪ Tools(tool_ids)` 去重；
+- 本仓既有 `internal/mcp/service/toolsource.go`（`boundToolSource`）**已原生支持 `mcpapi.ToolSourceReq{ToolIDs, ServerIDs}` 并集解析**，本篇直接复用传入，无需重复实现并集逻辑；
 - 若绑定了 `skill_ids`，自动装配 `skills.ResolveForAgent(skill_ids)` 提供的 `use_skill` 工具并在系统提示词末尾追加技能索引。
 
 ### 3.2 单专家试跑契约
@@ -66,7 +66,7 @@ ListAgentCards(ctx context.Context, ids []uint64) ([]swarmtypes.AgentCard, error
 ## 4. 行为语义与不变量
 
 1. **零回归兼容**：旧请求不传 `role`/`runtime_kind`/`max_rounds` 时默认 `specialist` / `local_react` / `8`。
-2. **依赖方向守卫**：`agent` 允许依赖 `provider`、`mcp`、`skills`、`platform`；`permission_group_id` 与后续 `workflow_tool_ids` 采用 DB FK `RESTRICT` 兜底存在性，不制造模块环路。
+2. **依赖方向与 spec 03→04 分步可编译接缝**：`agent` 允许依赖 `provider`、`mcp`、`skills`、`platform`；`00024` 落盘 `permission_group_id` 列但外键由 `00025`（spec 04）补加，因此本篇暂不对 `permission_group_id` 查 `permission_groups` 表，`testrunner.go` 预留可选 `toolHooks []tool.ToolHook` 构造/注入位（本篇默认 `nil`，待 spec 04 落地后在组合根注入 `GuardrailHook`），确保本篇独立可编译、全绿提交。
 3. **试跑严格隔离**：`POST /agents/{id}/test` 不创建 `conversations` / `messages` 行，仅写 `agent_test_traces` 与 `executions`，且复用 spec 01 的 `reactloop`（并发工具 + 压缩 + 停滞检测）。
 4. **删除保护**：当 `skills` 或 `mcp_servers` 被 `agent_skills` / `agent_mcp_servers` 绑定时，数据库 FK `RESTRICT` 阻止误删。
 

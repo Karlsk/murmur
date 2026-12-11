@@ -21,7 +21,7 @@
 
 | # | 交付物 | 路径 |
 |---|---|---|
-| 1 | 迁移 SQL（逐字取自 `db_model.md` §2.4） | `migrations/00026_agent_workflow_tools.sql` |
+| 1 | 迁移 SQL（逐字取自 `db_model.md` §2.4：含 `agent_workflow_tools`、`workflow_runs.trigger_source` 加宽 `'tool'/'swarm'`、及 `idx_workflow_runs_conv_msg` 局部索引） | `migrations/00026_agent_workflow_tools.sql` |
 | 2 | `workflow` 侧新增 `ToolSourceFor(workflowIDs)`：将已发布 `task` 型 workflow 包装为 `platform/tool.Source` | `internal/workflow/api/api.go`<br>`internal/workflow/service/toolsource.go` |
 | 3 | `agent` 侧新增 `workflow_tool_ids` 绑定 CRUD 与类型把关（管道 `workflow_id` 仅允许 `chat` 型 / 工具 `workflow_tool_ids` 仅允许 `task` 型） | `internal/agent/{api,service,store}/...` |
 | 4 | 组合根接线：把 Workflow 虚拟工具源统一注入 `agent` 试跑、`chat` 与后续 `swarm` | `internal/app/server.go` |
