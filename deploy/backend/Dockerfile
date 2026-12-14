@@ -1,13 +1,16 @@
 # 后端镜像：多阶段构建，Go 1.26 编译 → alpine 运行（非 root）
-# 对应 CLAUDE.md《部署架构》：hify 单二进制 + alpine，非 root，-ldflags="-s -w"
-FROM golang:1.26-alpine AS builder
+# 对应 CLAUDE.md《部署架构》：murmur 单二进制 + alpine，非 root，-ldflags="-s -w"
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 COPY migrations ./migrations
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/murmur ./cmd/murmur
+ARG TARGETOS
+ARG TARGETARCH
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/murmur ./cmd/murmur
 
 FROM alpine:3.20
 # 非 root 运行；logs 目录属主给 app，命名卷首次挂载会继承此权限
