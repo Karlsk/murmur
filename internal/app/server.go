@@ -47,6 +47,9 @@ import (
 	raghandler "github.com/Karlsk/murmur/internal/rag/handler"
 	ragsvc "github.com/Karlsk/murmur/internal/rag/service"
 	ragstore "github.com/Karlsk/murmur/internal/rag/store"
+	skillshandler "github.com/Karlsk/murmur/internal/skills/handler"
+	skillssvc "github.com/Karlsk/murmur/internal/skills/service"
+	skillsstore "github.com/Karlsk/murmur/internal/skills/store"
 	workflowhandler "github.com/Karlsk/murmur/internal/workflow/handler"
 	workflowsvc "github.com/Karlsk/murmur/internal/workflow/service"
 	workflowstore "github.com/Karlsk/murmur/internal/workflow/store"
@@ -131,6 +134,10 @@ func Run(cfg *config.Config) error {
 	mcpCache := cache.New(rdb, cache.DefaultConfig())
 	mcpServerSvc, mcpClientSvc := mcpsvc.New(mcpStore, mcpCache)
 
+	// skills：SKILL.md 技能资产与渐进披露 use_skill 工具源（swarm-phase1 spec 02，仅依赖 platform）。
+	skillsStore := skillsstore.New(gormDB)
+	skillsSvc := skillssvc.New(skillsStore)
+
 	// agent：依赖 provider 的 ModelService（主/备用模型存在性预检）+ mcp 的
 	// MCPClientService（工具绑定预检：存在 + server 启用，api 接口注入）。
 	// cache 用独立实例（NameAgent 命名空间隔离）；失效矩阵只有 detail:{id} 一条边——
@@ -210,6 +217,7 @@ func Run(cfg *config.Config) error {
 	demohandler.New(demoSvc).RegisterRoutes(v1)                            // demo 参照实现（受登录中间件保护）
 	providerhandler.New(providerSvc, modelSvc).RegisterRoutes(v1)          // provider：providers + models 双组 12 端点
 	mcphandler.New(mcpServerSvc).RegisterRoutes(v1)                        // mcp：mcp-servers 一组 7 端点（含 agent 侧 mcp-tools 绑定在 agenthandler）
+	skillshandler.New(skillsSvc).RegisterRoutes(v1)                        // skills：skills 一组 5 端点（SKILL.md 资产与渐进披露）
 	agenthandler.New(agentSvc).RegisterRoutes(v1)                          // agent：agents 一组 6 端点（含 PUT /:id/mcp-tools）
 	raghandler.New(ragSvc, int(cfg.Rag.MaxUploadBytes)).RegisterRoutes(v1) // rag：KB + documents 两组 11 端点
 	workflowhandler.New(workflowSvc).RegisterRoutes(v1)                    // workflow：workflows 一组 7 端点
