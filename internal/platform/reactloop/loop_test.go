@@ -11,6 +11,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -580,4 +581,691 @@ func TestRunMidStreamPartial(t *testing.T) {
 	assert.False(t, res.Cancelled)
 	require.Len(t, rec.toolResults, 1, "首轮工具轮产物完整")
 	assert.Equal(t, []string{"部分"}, rec.deltas)
+}
+
+// ---- swarm-phase1 spec 01 US3：Compactor 写回与 PinnedMessages 压缩免疫 ----
+
+func TestRunCompactorAndPinnedMessages(t *testing.T) {
+	src := &stubSource{defs: []tool.ToolDef{testToolDef("t")}, result: tool.ToolResult{Content: strings.Repeat("x", 800)}}
+	up := &stubUpstream{gen: func(call int) (*schema.Message, error) {
+		if call == 1 {
+			return genMsg("", []schema.ToolCall{{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "t", Arguments: `{}`}}}, 10, 0, "tool_calls"), nil
+		}
+		return genMsg("终答", nil, 10, 5, "stop"), nil
+	}}
+	reg, err := tool.NewRegistry(context.Background(), src)
+	require.NoError(t, err)
+
+	planVersion := 1
+	pinnedFn := func() []llm.Message {
+		if planVersion == 1 {
+			return []llm.Message{{Role: llm.RoleUser, Content: "## Plan v1\n[>] step 1"}}
+		}
+		return []llm.Message{{Role: llm.RoleUser, Content: "## Plan v2\n[>] step 2"}}
+	}
+	rec := &recorder{}
+	hooks := rec.hooks()
+	hooks.OnToolResult = func(v CallView, r tool.ToolResult) error {
+		planVersion = 2 // 模拟轮内工具更新了 Plan
+		return nil
+	}
+
+	initMsgs := []llm.Message{
+		{Role: llm.RoleSystem, Content: "sys"},
+		{Role: llm.RoleUser, Content: strings.Repeat("old", 200)},
+		{Role: llm.RoleAssistant, Content: strings.Repeat("ans", 200)},
+		{Role: llm.RoleUser, Content: "current question"},
+	}
+	initSnap := append([]llm.Message(nil), initMsgs...)
+
+	comp := &TokenBudgetCompactor{MaxTokens: 50, MinTailMessages: 2}
+	res, err := Run(context.Background(), newTestClient(up), reg, initMsgs,
+		testOpts(reg.Defs()), Config{
+			Stream:         false,
+			Compactor:      comp,
+			PinnedMessages: pinnedFn,
+		}, hooks)
+	require.NoError(t, err)
+	assert.Equal(t, "终答", res.Content)
+
+	// 入参 initMsgs 零副作用
+	assert.Equal(t, initSnap, initMsgs)
+
+	// 首轮：压缩后末尾应为 Plan v1
+	require.Len(t, up.msgs, 2)
+	round0 := up.msgs[0]
+	assert.Equal(t, schema.System, round0[0].Role)
+	assert.Equal(t, "## Plan v1\n[>] step 1", round0[len(round0)-1].Content)
+
+	// 次轮：Plan v1 不得残留（瞬态不入 seq），末尾应更新为 Plan v2
+	round1 := up.msgs[1]
+	assert.Equal(t, "## Plan v2\n[>] step 2", round1[len(round1)-1].Content)
+	for _, m := range round1 {
+		assert.NotContains(t, m.Content, "Plan v1", "旧 Plan 不得残留进持久 seq")
+	}
+}
+
+// ---- swarm-phase1 spec 01 US1：并发工具保序与单工具独立超时 ----
+
+type fnSource struct {
+	defs   []tool.ToolDef
+	invoke func(ctx context.Context, c tool.ToolCall) tool.ToolResult
+}
+
+func (s *fnSource) Tools(context.Context) ([]tool.ToolDef, error) { return s.defs, nil }
+func (s *fnSource) Invoke(ctx context.Context, c tool.ToolCall) tool.ToolResult {
+	return s.invoke(ctx, c)
+}
+
+func TestRunConcurrentToolsBoundedOrder(t *testing.T) {
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	started := make(chan struct{}, 3)
+
+	src := &fnSource{
+		defs: []tool.ToolDef{testToolDef("t1"), testToolDef("t2"), testToolDef("t3")},
+		invoke: func(_ context.Context, c tool.ToolCall) tool.ToolResult {
+			cur := active.Add(1)
+			for {
+				prev := maxActive.Load()
+				if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			started <- struct{}{}
+			defer active.Add(-1)
+
+			// 刻意让先发起的慢、后发起的快，检验结果严格按原序回写
+			switch c.Name {
+			case "t1":
+				time.Sleep(60 * time.Millisecond)
+			case "t2":
+				time.Sleep(5 * time.Millisecond)
+			case "t3":
+				time.Sleep(25 * time.Millisecond)
+			}
+			return tool.ToolResult{CallID: c.ID, Name: c.Name, Content: "res_" + c.Name}
+		},
+	}
+	up := &stubUpstream{gen: func(call int) (*schema.Message, error) {
+		if call == 1 {
+			return genMsg("", []schema.ToolCall{
+				{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "t1", Arguments: `{}`}},
+				{ID: "c2", Type: "function", Function: schema.FunctionCall{Name: "t2", Arguments: `{}`}},
+				{ID: "c3", Type: "function", Function: schema.FunctionCall{Name: "t3", Arguments: `{}`}},
+			}, 10, 0, "tool_calls"), nil
+		}
+		return genMsg("并发完成", nil, 10, 5, "stop"), nil
+	}}
+	reg, err := tool.NewRegistry(context.Background(), src)
+	require.NoError(t, err)
+	rec := &recorder{}
+
+	res, err := Run(context.Background(), newTestClient(up), reg,
+		[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+		testOpts(reg.Defs()), Config{MaxConcurrentTools: 2}, rec.hooks())
+	require.NoError(t, err)
+	assert.Equal(t, "并发完成", res.Content)
+
+	assert.LessOrEqual(t, maxActive.Load(), int32(2), "并发度不得超过 MaxConcurrentTools")
+	assert.GreaterOrEqual(t, maxActive.Load(), int32(2), "同轮多工具应实际并发执行")
+
+	// OnToolResult 严格按原序 [c1, c2, c3]
+	require.Len(t, rec.toolResults, 3)
+	assert.Equal(t, []string{"res_t1", "res_t2", "res_t3"},
+		[]string{rec.toolResults[0].Content, rec.toolResults[1].Content, rec.toolResults[2].Content})
+
+	// 次轮发往 LLM 的消息序列严格按原序 [c1, c2, c3]
+	last := up.lastMsgs()
+	require.Len(t, last, 5) // user + assistant + 3 tool results
+	assert.Equal(t, "c1", last[2].ToolCallID)
+	assert.Equal(t, "c2", last[3].ToolCallID)
+	assert.Equal(t, "c3", last[4].ToolCallID)
+}
+
+func TestRunToolTimeoutIsolated(t *testing.T) {
+	src := &fnSource{
+		defs: []tool.ToolDef{testToolDef("slow"), testToolDef("fast")},
+		invoke: func(ctx context.Context, c tool.ToolCall) tool.ToolResult {
+			if c.Name == "slow" {
+				select {
+				case <-ctx.Done():
+					return tool.ToolResult{CallID: c.ID, Name: c.Name, IsError: true, Content: "timeout: " + ctx.Err().Error()}
+				case <-time.After(2 * time.Second):
+					return tool.ToolResult{CallID: c.ID, Name: c.Name, Content: "too late"}
+				}
+			}
+			return tool.ToolResult{CallID: c.ID, Name: c.Name, Content: "fast_ok"}
+		},
+	}
+	up := &stubUpstream{gen: func(call int) (*schema.Message, error) {
+		if call == 1 {
+			return genMsg("", []schema.ToolCall{
+				{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "slow", Arguments: `{}`}},
+				{ID: "c2", Type: "function", Function: schema.FunctionCall{Name: "fast", Arguments: `{}`}},
+			}, 10, 0, "tool_calls"), nil
+		}
+		return genMsg("部分成功", nil, 10, 5, "stop"), nil
+	}}
+	reg, err := tool.NewRegistry(context.Background(), src)
+	require.NoError(t, err)
+	rec := &recorder{}
+
+	res, err := Run(context.Background(), newTestClient(up), reg,
+		[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+		testOpts(reg.Defs()), Config{MaxConcurrentTools: 2, ToolTimeout: 30 * time.Millisecond}, rec.hooks())
+	require.NoError(t, err)
+	assert.Equal(t, "部分成功", res.Content)
+	require.Len(t, rec.toolResults, 2)
+	assert.True(t, rec.toolResults[0].IsError)
+	assert.Contains(t, rec.toolResults[0].Content, "deadline exceeded")
+	assert.False(t, rec.toolResults[1].IsError)
+	assert.Equal(t, "fast_ok", rec.toolResults[1].Content)
+}
+
+func TestRunConcurrentOnToolCallAbort(t *testing.T) {
+	var invoked atomic.Int32
+	src := &fnSource{
+		defs: []tool.ToolDef{testToolDef("t")},
+		invoke: func(_ context.Context, c tool.ToolCall) tool.ToolResult {
+			invoked.Add(1)
+			return tool.ToolResult{CallID: c.ID, Name: c.Name, Content: "ok"}
+		},
+	}
+	up := &stubUpstream{gen: func(call int) (*schema.Message, error) {
+		return genMsg("", []schema.ToolCall{
+			{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "t", Arguments: `{}`}},
+			{ID: "c2", Type: "function", Function: schema.FunctionCall{Name: "t", Arguments: `{}`}},
+		}, 1, 0, "tool_calls"), nil
+	}}
+	reg, err := tool.NewRegistry(context.Background(), src)
+	require.NoError(t, err)
+	rec := &recorder{abortOnCall: 1}
+
+	res, err := Run(context.Background(), newTestClient(up), reg,
+		[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+		testOpts(reg.Defs()), Config{MaxConcurrentTools: 2}, rec.hooks())
+	require.Error(t, err)
+	assert.True(t, res.Aborted)
+	assert.Equal(t, int32(0), invoked.Load())
+}
+
+// ---- swarm-phase1 spec 01 US2：ToolHooks 三态决策、洋葱序与审批挂起隔离 ----
+
+type testToolHook struct {
+	before func(ctx context.Context, call tool.ToolCall, args map[string]any) (context.Context, tool.HookDecision, error)
+	after  func(ctx context.Context, call tool.ToolCall, args map[string]any, res tool.ToolResult) tool.ToolResult
+}
+
+func (h *testToolHook) BeforeExecute(ctx context.Context, call tool.ToolCall, args map[string]any) (context.Context, tool.HookDecision, error) {
+	if h.before != nil {
+		return h.before(ctx, call, args)
+	}
+	return ctx, tool.HookDecision{Action: tool.HookAllow}, nil
+}
+
+func (h *testToolHook) AfterExecute(ctx context.Context, call tool.ToolCall, args map[string]any, res tool.ToolResult) tool.ToolResult {
+	if h.after != nil {
+		return h.after(ctx, call, args, res)
+	}
+	return res
+}
+
+func TestRunToolHooks_AllowOnionAndRawOutput(t *testing.T) {
+	type traceKey struct{}
+	var order []string
+	var rawLenSeen int
+	longOut := strings.Repeat("x", MaxResultRunes+100)
+
+	h1 := &testToolHook{
+		before: func(ctx context.Context, _ tool.ToolCall, _ map[string]any) (context.Context, tool.HookDecision, error) {
+			order = append(order, "before1")
+			return context.WithValue(ctx, traceKey{}, "v1"), tool.HookDecision{Action: tool.HookAllow}, nil
+		},
+		after: func(ctx context.Context, _ tool.ToolCall, _ map[string]any, res tool.ToolResult) tool.ToolResult {
+			order = append(order, "after1")
+			assert.Equal(t, "v1", ctx.Value(traceKey{}))
+			res.Content = "[h1]" + res.Content
+			return res
+		},
+	}
+	h2 := &testToolHook{
+		before: func(ctx context.Context, _ tool.ToolCall, _ map[string]any) (context.Context, tool.HookDecision, error) {
+			order = append(order, "before2")
+			assert.Equal(t, "v1", ctx.Value(traceKey{}))
+			return ctx, tool.HookDecision{Action: tool.HookAllow}, nil
+		},
+		after: func(_ context.Context, _ tool.ToolCall, _ map[string]any, res tool.ToolResult) tool.ToolResult {
+			order = append(order, "after2")
+			rawLenSeen = len([]rune(res.Content))
+			res.Content = "[evidence_id: ev_99] summary"
+			return res
+		},
+	}
+
+	src := &fnSource{
+		defs: []tool.ToolDef{testToolDef("t")},
+		invoke: func(ctx context.Context, c tool.ToolCall) tool.ToolResult {
+			order = append(order, "invoke")
+			assert.Equal(t, "v1", ctx.Value(traceKey{}))
+			return tool.ToolResult{CallID: c.ID, Name: c.Name, Content: longOut}
+		},
+	}
+	up := &stubUpstream{gen: func(call int) (*schema.Message, error) {
+		if call == 1 {
+			return genMsg("", []schema.ToolCall{{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "t", Arguments: `{}`}}}, 10, 0, "tool_calls"), nil
+		}
+		return genMsg("done", nil, 10, 5, "stop"), nil
+	}}
+	reg, err := tool.NewRegistry(context.Background(), src)
+	require.NoError(t, err)
+	rec := &recorder{}
+
+	res, err := Run(context.Background(), newTestClient(up), reg,
+		[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+		testOpts(reg.Defs()), Config{ToolHooks: []tool.ToolHook{h1, h2}}, rec.hooks())
+	require.NoError(t, err)
+	assert.Equal(t, "done", res.Content)
+	assert.Equal(t, []string{"before1", "before2", "invoke", "after2", "after1"}, order, "洋葱顺序")
+	assert.Equal(t, MaxResultRunes+100, rawLenSeen, "AfterExecute 应先看到未截断原始输出")
+	require.Len(t, rec.toolResults, 1)
+	assert.Equal(t, "[h1][evidence_id: ev_99] summary", rec.toolResults[0].Content)
+}
+
+func TestRunToolHooks_DenyShortCircuit(t *testing.T) {
+	var h2Called, invoked, afterCalled bool
+	h1 := &testToolHook{
+		before: func(ctx context.Context, _ tool.ToolCall, _ map[string]any) (context.Context, tool.HookDecision, error) {
+			return ctx, tool.HookDecision{Action: tool.HookDeny, Reason: "danger regex: reset bgp", RiskLevel: "L2_HIGH_CHANGE", RuleID: 7}, nil
+		},
+		after: func(_ context.Context, _ tool.ToolCall, _ map[string]any, res tool.ToolResult) tool.ToolResult {
+			afterCalled = true
+			return res
+		},
+	}
+	h2 := &testToolHook{
+		before: func(ctx context.Context, _ tool.ToolCall, _ map[string]any) (context.Context, tool.HookDecision, error) {
+			h2Called = true
+			return ctx, tool.HookDecision{Action: tool.HookAllow}, nil
+		},
+	}
+	src := &fnSource{
+		defs: []tool.ToolDef{testToolDef("net__cli")},
+		invoke: func(_ context.Context, c tool.ToolCall) tool.ToolResult {
+			invoked = true
+			return tool.ToolResult{CallID: c.ID, Name: c.Name, Content: "should not run"}
+		},
+	}
+	up := &stubUpstream{gen: func(call int) (*schema.Message, error) {
+		if call == 1 {
+			return genMsg("", []schema.ToolCall{{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "net__cli", Arguments: `{"cmd":"reset bgp"}`}}}, 10, 0, "tool_calls"), nil
+		}
+		return genMsg("已放弃危险操作", nil, 10, 5, "stop"), nil
+	}}
+	reg, err := tool.NewRegistry(context.Background(), src)
+	require.NoError(t, err)
+	rec := &recorder{}
+
+	res, err := Run(context.Background(), newTestClient(up), reg,
+		[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+		testOpts(reg.Defs()), Config{ToolHooks: []tool.ToolHook{h1, h2}}, rec.hooks())
+	require.NoError(t, err)
+	assert.Equal(t, "已放弃危险操作", res.Content)
+	assert.False(t, h2Called)
+	assert.False(t, invoked)
+	assert.False(t, afterCalled)
+	require.Len(t, rec.toolResults, 1)
+	assert.True(t, rec.toolResults[0].IsError)
+	assert.Equal(t, "BLOCKED: danger regex: reset bgp", rec.toolResults[0].Content)
+}
+
+func TestRunToolHooks_AskReturnsWaitingApproval(t *testing.T) {
+	var invoked atomic.Int32
+	askHook := &testToolHook{
+		before: func(ctx context.Context, call tool.ToolCall, _ map[string]any) (context.Context, tool.HookDecision, error) {
+			if call.Name == "net__change" {
+				return ctx, tool.HookDecision{
+					Action:    tool.HookAsk,
+					Reason:    "requires HITL approval",
+					RiskLevel: "L2_HIGH_CHANGE",
+					RuleID:    101,
+				}, nil
+			}
+			return ctx, tool.HookDecision{Action: tool.HookAllow}, nil
+		},
+	}
+	src := &fnSource{
+		defs: []tool.ToolDef{testToolDef("net__read"), testToolDef("net__change")},
+		invoke: func(_ context.Context, c tool.ToolCall) tool.ToolResult {
+			invoked.Add(1)
+			return tool.ToolResult{CallID: c.ID, Name: c.Name, Content: "ran"}
+		},
+	}
+	up := &stubUpstream{gen: func(call int) (*schema.Message, error) {
+		if call == 1 {
+			return genMsg("拟执行高危端口变更，请人工审批", []schema.ToolCall{
+				{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "net__read", Arguments: `{}`}},
+				{ID: "c2", Type: "function", Function: schema.FunctionCall{Name: "net__change", Arguments: `{"iface":"Eth0"}`}},
+			}, 10, 0, "tool_calls"), nil
+		}
+		return nil, errors.New("must not run second round after HookAsk")
+	}}
+	reg, err := tool.NewRegistry(context.Background(), src)
+	require.NoError(t, err)
+	rec := &recorder{}
+
+	res, err := Run(context.Background(), newTestClient(up), reg,
+		[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+		testOpts(reg.Defs()), Config{MaxConcurrentTools: 2, ToolHooks: []tool.ToolHook{askHook}}, rec.hooks())
+	require.NoError(t, err, "HookAsk 返回 WaitingApproval 且 error 为 nil")
+	assert.Equal(t, "拟执行高危端口变更，请人工审批", res.Content, "挂起时保留同轮伴随说明正文供审批单展示")
+	require.NotNil(t, res.WaitingApproval)
+	assert.Equal(t, "c2", res.WaitingApproval.Call.ID)
+	assert.Equal(t, "net__change", res.WaitingApproval.Call.Name)
+	assert.Equal(t, map[string]any{"iface": "Eth0"}, res.WaitingApproval.Args)
+	assert.Equal(t, tool.HookAsk, res.WaitingApproval.Decision.Action)
+	assert.Equal(t, "requires HITL approval", res.WaitingApproval.Decision.Reason)
+	assert.Equal(t, "L2_HIGH_CHANGE", res.WaitingApproval.Decision.RiskLevel)
+	assert.Equal(t, uint64(101), res.WaitingApproval.Decision.RuleID)
+	assert.Equal(t, int32(0), invoked.Load(), "命中 HookAsk 不执行工具（零副作用）")
+	assert.Empty(t, rec.toolResults, "不把未执行工具伪造成错误结果")
+	assert.Equal(t, 1, up.calls)
+}
+
+func TestRunToolHooks_BeforeErrorFailClosed(t *testing.T) {
+	var invoked bool
+	errHook := &testToolHook{
+		before: func(ctx context.Context, _ tool.ToolCall, _ map[string]any) (context.Context, tool.HookDecision, error) {
+			return ctx, tool.HookDecision{}, errors.New("permission group missing")
+		},
+	}
+	src := &fnSource{
+		defs: []tool.ToolDef{testToolDef("t")},
+		invoke: func(_ context.Context, c tool.ToolCall) tool.ToolResult {
+			invoked = true
+			return tool.ToolResult{CallID: c.ID, Name: c.Name, Content: "ok"}
+		},
+	}
+	up := &stubUpstream{gen: func(call int) (*schema.Message, error) {
+		if call == 1 {
+			return genMsg("", []schema.ToolCall{{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "t", Arguments: `{}`}}}, 5, 0, "tool_calls"), nil
+		}
+		return genMsg("stop", nil, 5, 2, "stop"), nil
+	}}
+	reg, err := tool.NewRegistry(context.Background(), src)
+	require.NoError(t, err)
+	rec := &recorder{}
+
+	res, err := Run(context.Background(), newTestClient(up), reg,
+		[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+		testOpts(reg.Defs()), Config{ToolHooks: []tool.ToolHook{errHook}}, rec.hooks())
+	require.NoError(t, err)
+	assert.Equal(t, "stop", res.Content)
+	assert.False(t, invoked, "Fail-Closed: BeforeExecute 出错不得执行工具")
+	require.Len(t, rec.toolResults, 1)
+	assert.True(t, rec.toolResults[0].IsError)
+	assert.Contains(t, rec.toolResults[0].Content, "permission group missing")
+}
+
+func TestRunToolHooks_ApprovalTimeoutIsolation(t *testing.T) {
+	slowBeforeHook := &testToolHook{
+		before: func(ctx context.Context, _ tool.ToolCall, _ map[string]any) (context.Context, tool.HookDecision, error) {
+			// 耗时 50ms > ToolTimeout(25ms)，但使用父会话 ctx，不得超时
+			time.Sleep(50 * time.Millisecond)
+			assert.NoError(t, ctx.Err())
+			return ctx, tool.HookDecision{Action: tool.HookAllow}, nil
+		},
+	}
+	src := &fnSource{
+		defs: []tool.ToolDef{testToolDef("t")},
+		invoke: func(ctx context.Context, c tool.ToolCall) tool.ToolResult {
+			if ctx.Err() != nil {
+				return tool.ToolResult{CallID: c.ID, Name: c.Name, IsError: true, Content: ctx.Err().Error()}
+			}
+			time.Sleep(5 * time.Millisecond)
+			return tool.ToolResult{CallID: c.ID, Name: c.Name, Content: "ok"}
+		},
+	}
+	up := &stubUpstream{gen: func(call int) (*schema.Message, error) {
+		if call == 1 {
+			return genMsg("", []schema.ToolCall{{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "t", Arguments: `{}`}}}, 5, 0, "tool_calls"), nil
+		}
+		return genMsg("isolated_ok", nil, 5, 2, "stop"), nil
+	}}
+	reg, err := tool.NewRegistry(context.Background(), src)
+	require.NoError(t, err)
+	rec := &recorder{}
+
+	res, err := Run(context.Background(), newTestClient(up), reg,
+		[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+		testOpts(reg.Defs()), Config{ToolTimeout: 25 * time.Millisecond, ToolHooks: []tool.ToolHook{slowBeforeHook}}, rec.hooks())
+	require.NoError(t, err)
+	assert.Equal(t, "isolated_ok", res.Content)
+	require.Len(t, rec.toolResults, 1)
+	assert.False(t, rec.toolResults[0].IsError)
+	assert.Equal(t, "ok", rec.toolResults[0].Content)
+}
+
+// ---- swarm-phase1 spec 01 US4：停滞检测双模式与流中途断连应用层重试 ----
+
+func TestRunStallNudge_WithProgressTools(t *testing.T) {
+	src := &stubSource{defs: []tool.ToolDef{testToolDef("net__read"), testToolDef("record_finding")}, result: tool.ToolResult{Content: "ok"}}
+	up := &stubUpstream{gen: func(call int) (*schema.Message, error) {
+		switch call {
+		case 1, 2: // 连续 2 轮非进展工具
+			return genMsg("", []schema.ToolCall{{ID: "c", Type: "function", Function: schema.FunctionCall{Name: "net__read", Arguments: `{}`}}}, 5, 0, "tool_calls"), nil
+		case 3: // 收到停滞提醒后调用进展工具
+			return genMsg("", []schema.ToolCall{{ID: "c3", Type: "function", Function: schema.FunctionCall{Name: "record_finding", Arguments: `{}`}}}, 5, 0, "tool_calls"), nil
+		default:
+			return genMsg("已收敛", nil, 5, 2, "stop"), nil
+		}
+	}}
+	reg, err := tool.NewRegistry(context.Background(), src)
+	require.NoError(t, err)
+
+	nudge := "连续多轮无进展，请收敛或调整排查方向"
+	res, err := Run(context.Background(), newTestClient(up), reg,
+		[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+		testOpts(reg.Defs()), Config{
+			StallWindow:    2,
+			StallNudgeText: nudge,
+			ProgressTools:  []string{"record_finding"},
+		}, Hooks{})
+	require.NoError(t, err)
+	assert.Equal(t, "已收敛", res.Content)
+	require.Len(t, up.msgs, 4)
+
+	// 第 1、2 轮无 nudge
+	for _, r := range []int{0, 1} {
+		for _, m := range up.msgs[r] {
+			assert.NotEqual(t, nudge, m.Content)
+		}
+	}
+	// 第 3 轮（index 2）末尾注入瞬态 nudge
+	round2 := up.msgs[2]
+	assert.Equal(t, nudge, round2[len(round2)-1].Content)
+	// 第 4 轮（index 3）不含旧 nudge（证明瞬态未入 seq 且计数已重置）
+	for _, m := range up.msgs[3] {
+		assert.NotEqual(t, nudge, m.Content)
+	}
+}
+
+func TestRunStallNudge_DegradedIdenticalCalls(t *testing.T) {
+	t.Run("distinct read-only calls do not trigger false stall", func(t *testing.T) {
+		src := &stubSource{defs: []tool.ToolDef{testToolDef("net__bgp"), testToolDef("net__iface")}, result: tool.ToolResult{Content: "ok"}}
+		up := &stubUpstream{gen: func(call int) (*schema.Message, error) {
+			switch call {
+			case 1:
+				return genMsg("", []schema.ToolCall{{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "net__bgp", Arguments: `{"peer":"1.1.1.1"}`}}}, 5, 0, "tool_calls"), nil
+			case 2:
+				return genMsg("", []schema.ToolCall{{ID: "c2", Type: "function", Function: schema.FunctionCall{Name: "net__bgp", Arguments: `{"peer":"2.2.2.2"}`}}}, 5, 0, "tool_calls"), nil
+			case 3:
+				return genMsg("", []schema.ToolCall{{ID: "c3", Type: "function", Function: schema.FunctionCall{Name: "net__iface", Arguments: `{"name":"Eth0"}`}}}, 5, 0, "tool_calls"), nil
+			default:
+				return genMsg("done", nil, 5, 2, "stop"), nil
+			}
+		}}
+		reg, _ := tool.NewRegistry(context.Background(), src)
+		nudge := "检测到重复调用停滞"
+		res, err := Run(context.Background(), newTestClient(up), reg,
+			[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+			testOpts(reg.Defs()), Config{StallWindow: 2, StallNudgeText: nudge}, Hooks{})
+		require.NoError(t, err)
+		assert.Equal(t, "done", res.Content)
+		for _, roundMsgs := range up.msgs {
+			for _, m := range roundMsgs {
+				assert.NotEqual(t, nudge, m.Content, "不同参数只读排查不应误报停滞")
+			}
+		}
+	})
+
+	t.Run("identical tool and canonical args triggers stall despite key order", func(t *testing.T) {
+		src := &stubSource{defs: []tool.ToolDef{testToolDef("net__bgp")}, result: tool.ToolResult{Content: "ok"}}
+		up := &stubUpstream{gen: func(call int) (*schema.Message, error) {
+			switch call {
+			case 1:
+				return genMsg("", []schema.ToolCall{{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "net__bgp", Arguments: `{"a":1,"b":2}`}}}, 5, 0, "tool_calls"), nil
+			case 2:
+				return genMsg("", []schema.ToolCall{{ID: "c2", Type: "function", Function: schema.FunctionCall{Name: "net__bgp", Arguments: `{ "b" : 2 , "a" : 1 }`}}}, 5, 0, "tool_calls"), nil
+			default:
+				return genMsg("break loop", nil, 5, 2, "stop"), nil
+			}
+		}}
+		reg, _ := tool.NewRegistry(context.Background(), src)
+		nudge := "检测到重复调用停滞"
+		res, err := Run(context.Background(), newTestClient(up), reg,
+			[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+			testOpts(reg.Defs()), Config{StallWindow: 2, StallNudgeText: nudge}, Hooks{})
+		require.NoError(t, err)
+		assert.Equal(t, "break loop", res.Content)
+		require.Len(t, up.msgs, 3)
+		round2 := up.msgs[2]
+		assert.Equal(t, nudge, round2[len(round2)-1].Content)
+	})
+}
+
+func TestRunGenerateRetries(t *testing.T) {
+	origBase := retryBaseDelay
+	retryBaseDelay = time.Millisecond
+	t.Cleanup(func() { retryBaseDelay = origBase })
+
+	t.Run("recovers from mid-stream disconnect", func(t *testing.T) {
+		up := &stubUpstream{stream: func(call int) (*schema.StreamReader[*schema.Message], error) {
+			if call == 1 {
+				return failAfterStream(delta("半截"), errors.New("connection reset")), nil
+			}
+			return chunkStream(delta("完整回复"), tailChunk(10, 4, "stop")), nil
+		}}
+		res, err := Run(context.Background(), newTestClient(up), nil,
+			[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+			&llm.CallOptions{}, Config{Stream: true, GenerateRetries: 3}, Hooks{})
+		require.NoError(t, err)
+		assert.Equal(t, "完整回复", res.Content)
+		assert.Equal(t, 2, up.calls)
+	})
+
+	t.Run("exhausts retries and returns last error", func(t *testing.T) {
+		boom := errors.New("stream eof")
+		up := &stubUpstream{stream: func(call int) (*schema.StreamReader[*schema.Message], error) {
+			return failAfterStream(delta("x"), boom), nil
+		}}
+		_, err := Run(context.Background(), newTestClient(up), nil,
+			[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+			&llm.CallOptions{}, Config{Stream: true, GenerateRetries: 2}, Hooks{})
+		require.ErrorIs(t, err, boom)
+		assert.Equal(t, 2, up.calls)
+	})
+
+	t.Run("hook abort error never retries", func(t *testing.T) {
+		up := &stubUpstream{stream: func(call int) (*schema.StreamReader[*schema.Message], error) {
+			return chunkStream(delta("hi"), tailChunk(1, 1, "stop")), nil
+		}}
+		abortErr := errors.New("client gone")
+		res, err := Run(context.Background(), newTestClient(up), nil,
+			[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+			&llm.CallOptions{}, Config{Stream: true, GenerateRetries: 3}, Hooks{
+				OnDelta: func(string) error { return abortErr },
+			})
+		require.ErrorIs(t, err, abortErr)
+		assert.True(t, res.Aborted)
+		assert.Equal(t, 1, up.calls)
+	})
+
+	t.Run("respects ctx cancel during backoff", func(t *testing.T) {
+		retryBaseDelay = 2 * time.Second
+		ctx, cancel := context.WithCancel(context.Background())
+		up := &stubUpstream{stream: func(call int) (*schema.StreamReader[*schema.Message], error) {
+			go func() {
+				time.Sleep(15 * time.Millisecond)
+				cancel()
+			}()
+			return failAfterStream(delta("x"), errors.New("transient")), nil
+		}}
+		start := time.Now()
+		_, err := Run(ctx, newTestClient(up), nil,
+			[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+			&llm.CallOptions{}, Config{Stream: true, GenerateRetries: 3}, Hooks{})
+		require.Error(t, err)
+		assert.Less(t, time.Since(start), 500*time.Millisecond)
+		assert.Equal(t, 1, up.calls)
+	})
+
+	t.Run("skips retry for non-retryable InvalidRequest and Auth errors", func(t *testing.T) {
+		retryBaseDelay = time.Millisecond
+		for _, cls := range []llm.Class{llm.ClassInvalidRequest, llm.ClassAuth} {
+			up := &stubUpstream{gen: func(int) (*schema.Message, error) {
+				return nil, &llm.Error{Class: cls, Err: errors.New("permanent")}
+			}}
+			_, err := Run(context.Background(), newTestClient(up), nil,
+				[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+				&llm.CallOptions{}, Config{Stream: false, GenerateRetries: 3}, Hooks{})
+			require.Error(t, err)
+			assert.Equal(t, 1, up.calls, "class %s 不应重试", cls)
+		}
+	})
+
+	t.Run("does not retry after delta already emitted to OnDelta", func(t *testing.T) {
+		retryBaseDelay = time.Millisecond
+		boom := errors.New("mid-stream reset")
+		var deltas []string
+		up := &stubUpstream{stream: func(int) (*schema.StreamReader[*schema.Message], error) {
+			return failAfterStream(delta("已发出半句"), boom), nil
+		}}
+		res, err := Run(context.Background(), newTestClient(up), nil,
+			[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+			&llm.CallOptions{}, Config{Stream: true, GenerateRetries: 3}, Hooks{
+				OnDelta: func(d string) error {
+					deltas = append(deltas, d)
+					return nil
+				},
+			})
+		require.ErrorIs(t, err, boom)
+		assert.Equal(t, 1, up.calls, "已通过 OnDelta 吐出内容后严禁重试防重复片段")
+		assert.Equal(t, []string{"已发出半句"}, deltas)
+		assert.Equal(t, "已发出半句", res.Content)
+	})
+
+	t.Run("fires OnRoundStart at most once across pre-delta retries", func(t *testing.T) {
+		retryBaseDelay = time.Millisecond
+		roundStarts := 0
+		up := &stubUpstream{stream: func(call int) (*schema.StreamReader[*schema.Message], error) {
+			if call == 1 {
+				return failAfterStream(&schema.Message{Role: schema.Assistant}, errors.New("eof before first delta")), nil
+			}
+			return chunkStream(delta("ok"), tailChunk(5, 2, "stop")), nil
+		}}
+		res, err := Run(context.Background(), newTestClient(up), nil,
+			[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+			&llm.CallOptions{}, Config{Stream: true, GenerateRetries: 3}, Hooks{
+				OnRoundStart: func(int) error {
+					roundStarts++
+					return nil
+				},
+				OnDelta: func(string) error { return nil },
+			})
+		require.NoError(t, err)
+		assert.Equal(t, "ok", res.Content)
+		assert.Equal(t, 2, up.calls)
+		assert.Equal(t, 1, roundStarts, "同轮重试不得重复触发 OnRoundStart")
+	})
 }

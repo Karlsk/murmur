@@ -12,6 +12,9 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/Karlsk/murmur/internal/platform/llm"
 	"github.com/Karlsk/murmur/internal/platform/tool"
@@ -33,13 +36,48 @@ const (
 	InvalidArgsText = "工具参数不是合法 JSON 对象"
 )
 
-// Config 循环调用配置。
+const (
+	defaultStallNudgeText = "检测到连续多轮未取得新进展或重复调用相同工具，请总结已有证据、调整排查策略或直接给出当前结论。"
+	maxGenerateRetryDelay = 30 * time.Second
+)
+
+// retryBaseDelay 是流中途断连应用层重试的指数退避基准（包内变量，测试可调短加速）。
+var retryBaseDelay = 200 * time.Millisecond
+
+// Config 循环调用配置。新增字段均零值兼容既有调用方（chat / workflow）。
 type Config struct {
 	// MaxRounds 工具轮上限；<=0 → DefaultMaxRounds。
 	MaxRounds int
 	// Stream true = client.Stream 逐 delta 经 OnDelta 回调；false = client.Generate
 	// 整体终态（零 delta 回调）。两模式共享轮循环 / 工具轮 / 收尾语义。
 	Stream bool
+	// MaxConcurrentTools 新增：<=1 保持串行；>1 用有界信号量并发执行同轮工具（结果严格按原序写回 seq）。
+	MaxConcurrentTools int
+	// ToolTimeout 新增：单工具调用超时；<=0 继承父 ctx。
+	ToolTimeout time.Duration
+	// GenerateRetries 新增：流中途断连应用层重试次数；<=1 不重试。
+	GenerateRetries int
+	// StallWindow 新增：连续 N 轮未调用进展工具（或无 ProgressTools 时重复相同调用）注入瞬态停滞 Nudge；<=0 关闭。
+	StallWindow int
+	// StallNudgeText 新增：停滞提示词（空时使用内置默认提醒）。
+	StallNudgeText string
+	// ProgressTools 新增：判定“有进展”的工具名集合（如 update_plan / record_finding）。
+	ProgressTools []string
+	// Compactor 可选：每轮发往 LLM 前执行上下文裁剪（保留 system 与 pinned 锚点）。
+	Compactor Compactor
+	// ToolHooks 可选：按声明序串行执行 BeforeExecute，逆序执行 AfterExecute（洋葱模型）。
+	ToolHooks []tool.ToolHook
+	// PinnedMessages 可选：每轮原样追加至临时发送视图末尾的固定锚点（如活跃执行 Plan），
+	// 免疫上下文压缩且绝不写入持久消息序列。
+	PinnedMessages func() []llm.Message
+}
+
+// ApprovalSignal 当任一 ToolHook.BeforeExecute 返回 HookAsk 时向上层返回的非阻塞挂起信号，
+// 供 swarm / workflow 持久化 Checkpoint 挂起并在人工审批后恢复。
+type ApprovalSignal struct {
+	Call     tool.ToolCall
+	Args     map[string]any
+	Decision tool.HookDecision
 }
 
 // CallView 单次工具调用视图：Args 为循环内一次解析的产物（非法归一 {}，
@@ -74,13 +112,14 @@ type Hooks struct {
 
 // Result 循环产物。
 type Result struct {
-	Content      string    // 终稿（终答轮内容；流中段失败 = 已消费部分；中途 abort / 取消 = 空）
-	Usage        llm.Usage // 各轮累计（含收尾轮与失败轮已消费部分）
-	HitLimit     bool      // 上限触发（收尾轮实际执行）
-	Cancelled    bool      // 轮间 ctx 取消（调用方静默路径标识）
-	Aborted      bool      // 钩子错误中止（chat = 前端断连静默路径）
-	Rounds       int       // 实际执行的 LLM 轮数（含收尾轮）
-	FinishReason string    // 末轮原样透传；上限触发 = FinishReasonMaxIterations
+	Content         string          // 终稿（终答轮内容；流中段失败 = 已消费部分；中途 abort / 取消 = 空）
+	Usage           llm.Usage       // 各轮累计（含收尾轮与失败轮已消费部分）
+	HitLimit        bool            // 上限触发（收尾轮实际执行）
+	Cancelled       bool            // 轮间 ctx 取消（调用方静默路径标识）
+	Aborted         bool            // 钩子错误中止（chat = 前端断连静默路径）
+	Rounds          int             // 实际执行的 LLM 轮数（含收尾轮）
+	FinishReason    string          // 末轮原样透传；上限触发 = FinishReasonMaxIterations
+	WaitingApproval *ApprovalSignal // 非 nil = 命中 HookAsk 挂起退出（此时 error 为 nil）
 }
 
 // Run 执行 ReAct 工具循环（spec 019 FR-001~FR-007，契约见 contracts/reactloop-api.md C1/C2）。
@@ -99,6 +138,7 @@ func Run(ctx context.Context, client *llm.Client, reg *tool.Registry, msgs []llm
 	}
 	hasTools := reg != nil && len(reg.Defs()) > 0
 	seq := append([]llm.Message(nil), msgs...)
+	stall := newStallTracker(cfg)
 	var usage llm.Usage
 
 	for round := 0; ; round++ {
@@ -107,15 +147,25 @@ func Run(ctx context.Context, client *llm.Client, reg *tool.Registry, msgs []llm
 			return Result{Cancelled: true, Usage: usage, Rounds: round}, nil
 		}
 		atLimit := round >= limit
+		if cfg.Compactor != nil {
+			seq = applyCompaction(ctx, cfg.Compactor, seq)
+		}
 		roundMsgs, roundOpts := seq, opts
+		if !atLimit && stall.consumeNudge() {
+			roundMsgs = appendTransient(roundMsgs, llm.Message{Role: llm.RoleUser, Content: stall.nudgeText()})
+		}
 		if atLimit {
 			// 上限收尾：nudge 瞬态（仅本轮可见，不入 seq 持久面）+ 摘工具新建 opts。
-			roundMsgs = append(append([]llm.Message(nil), seq...),
-				llm.Message{Role: llm.RoleUser, Content: NudgeText})
+			roundMsgs = appendTransient(roundMsgs, llm.Message{Role: llm.RoleUser, Content: NudgeText})
 			roundOpts = scalarOpts(opts)
 		}
+		if cfg.PinnedMessages != nil {
+			if pinned := cfg.PinnedMessages(); len(pinned) > 0 {
+				roundMsgs = appendTransient(roundMsgs, pinned...)
+			}
+		}
 
-		fin, callErr, hookErr := runRound(ctx, client, roundMsgs, roundOpts, cfg, h, round)
+		fin, callErr, hookErr := runRoundWithRetry(ctx, client, roundMsgs, roundOpts, cfg, h, round)
 		if h.OnRound != nil {
 			roundErr := callErr
 			if roundErr == nil {
@@ -147,8 +197,13 @@ func Run(ctx context.Context, client *llm.Client, reg *tool.Registry, msgs []llm
 				Rounds: round + 1, FinishReason: finish}, nil
 		}
 
-		// ---- 工具轮：解析一次 → 钩子序 → 串行 Invoke → 消息追加 ----
+		// ---- 工具轮：解析一次 → 前置 Hook 预检 → 钩子序 → 串行/并发 Invoke → 消息追加 ----
 		views := parseViews(fin.ToolCalls)
+		prepared, waitSignal := preflightTools(ctx, views, cfg.ToolHooks)
+		if waitSignal != nil {
+			return Result{Content: fin.Content, Usage: usage, Rounds: round + 1, WaitingApproval: waitSignal}, nil
+		}
+		stall.observe(views)
 		if h.OnToolRoundStart != nil {
 			if herr := h.OnToolRoundStart(round, fin.Content, views); herr != nil {
 				return Result{Usage: usage, Aborted: true, Rounds: round + 1}, herr
@@ -156,22 +211,10 @@ func Run(ctx context.Context, client *llm.Client, reg *tool.Registry, msgs []llm
 		}
 		seq = append(seq, llm.Message{Role: llm.RoleAssistant, Content: fin.Content, ToolCalls: fin.ToolCalls})
 		var abortErr error
-		for _, v := range views {
-			if h.OnToolCall != nil {
-				if herr := h.OnToolCall(v); herr != nil {
-					abortErr = herr
-					break
-				}
-			}
-			result := invokeOrInvalid(ctx, reg, v)
-			if h.OnToolResult != nil {
-				if herr := h.OnToolResult(v, result); herr != nil {
-					abortErr = herr
-					break
-				}
-			}
-			seq = append(seq, llm.Message{Role: llm.RoleTool, Content: result.Content,
-				ToolCallID: v.Call.ID, ToolName: v.Call.Name})
+		if cfg.MaxConcurrentTools > 1 && len(prepared) > 1 {
+			seq, abortErr = executeToolsConcurrent(reg, prepared, seq, cfg, h)
+		} else {
+			seq, abortErr = executeToolsSerial(reg, prepared, seq, cfg, h)
 		}
 		if abortErr != nil {
 			return Result{Usage: usage, Aborted: true, Rounds: round + 1}, abortErr
@@ -179,36 +222,39 @@ func Run(ctx context.Context, client *llm.Client, reg *tool.Registry, msgs []llm
 	}
 }
 
-// runRound 单轮 LLM 调用（双模式分叉点）：返回（终态 / 调用错误 / 钩子错误）。
+// runRound 单轮 LLM 调用（双模式分叉点）：返回（终态 / 调用错误 / 钩子错误 / 是否已向 OnDelta 吐出内容）。
 // 建流失败 fin=nil；流中段失败 fin=部分聚合；Final 聚合失败 fin=零值（忠实 chat
-// consumeStream：聚合失败不单独上抛）。
+// consumeStream：聚合失败不单独上抛）。roundStarted 保证同轮多次重试时 OnRoundStart 至多触发一次。
 func runRound(ctx context.Context, client *llm.Client, msgs []llm.Message, opts *llm.CallOptions,
-	cfg Config, h Hooks, round int) (fin *llm.Final, callErr error, hookErr error) {
+	cfg Config, h Hooks, round int, roundStarted *bool) (fin *llm.Final, callErr error, hookErr error, emitted bool) {
 	if !cfg.Stream {
 		fin, callErr = client.Generate(ctx, msgs, opts)
-		if callErr == nil && h.OnRoundStart != nil {
+		if callErr == nil && h.OnRoundStart != nil && !*roundStarted {
+			*roundStarted = true
 			hookErr = h.OnRoundStart(round)
 		}
-		return fin, callErr, hookErr
+		return fin, callErr, hookErr, false
 	}
 	stream, serr := client.Stream(ctx, msgs, opts)
 	if serr != nil {
-		return nil, serr, nil
+		return nil, serr, nil, false
 	}
-	if h.OnRoundStart != nil {
+	if h.OnRoundStart != nil && !*roundStarted {
+		*roundStarted = true
 		if herr := h.OnRoundStart(round); herr != nil {
 			_ = stream.Close() // 取消上游（省 token）+ 释放槽位
-			return nil, nil, herr
+			return nil, nil, herr, false
 		}
 	}
-	fin, callErr, hookErr = consumeStream(stream, h.OnDelta)
+	fin, callErr, hookErr, emitted = consumeStream(stream, h.OnDelta)
 	_ = stream.Close() // 幂等：EOF 已自动收尾，错误 / 中止路径显式释放槽位
-	return fin, callErr, hookErr
+	return fin, callErr, hookErr, emitted
 }
 
 // consumeStream 收流：delta 逐个回调（空帧跳过——纯工具调用增量等）；钩子错误 =
-// 调用方断连（停止收流、保留已消费部分）；终态从 Stream.Final 聚合。
-func consumeStream(stream *llm.Stream, onDelta func(string) error) (fin *llm.Final, callErr error, hookErr error) {
+// 调用方断连（停止收流、保留已消费部分）；终态从 Stream.Final 聚合；emitted 标记
+// 是否已通过 onDelta 向调用方吐出至少一个非空片段（避免重试重放重复文本）。
+func consumeStream(stream *llm.Stream, onDelta func(string) error) (fin *llm.Final, callErr error, hookErr error, emitted bool) {
 	for {
 		delta, rerr := stream.Recv()
 		if rerr == io.EOF {
@@ -222,13 +268,14 @@ func consumeStream(stream *llm.Stream, onDelta func(string) error) (fin *llm.Fin
 			continue
 		}
 		if onDelta != nil {
+			emitted = true
 			if herr := onDelta(delta); herr != nil {
 				hookErr = herr
 				break
 			}
 		}
 	}
-	return finalOf(stream), callErr, hookErr
+	return finalOf(stream), callErr, hookErr, emitted
 }
 
 // finalOf Stream.Final 聚合（值类型 → 指针统一面）；聚合失败零值终态（不单独上抛——
@@ -279,17 +326,178 @@ func parseArgs(raw json.RawMessage) (args map[string]any, ok bool) {
 	return args, true
 }
 
-// invokeOrInvalid 单调用执行：参数非法不发起真实调用（IsError 直喂）；Invoke 失败
-// 也是 IsError 结果（错误即上下文）；结果截断单点（回喂与回调同一份文本）。
-func invokeOrInvalid(ctx context.Context, reg *tool.Registry, v CallView) tool.ToolResult {
-	var result tool.ToolResult
-	if !v.ArgsValid {
-		result = tool.ToolResult{CallID: v.Call.ID, Name: v.Call.Name, IsError: true, Content: InvalidArgsText}
-	} else {
-		result = reg.Invoke(ctx, v.Call)
+type preparedCall struct {
+	view          CallView
+	hookCtx       context.Context
+	executedHooks int
+	shortCircuit  bool
+	result        tool.ToolResult
+}
+
+// preflightTools 在父会话 ctx 上按声明序串行执行所有 ToolHook.BeforeExecute：
+//   - 与单工具 ToolTimeout 隔离（审批判断绝不计入工具超时）；
+//   - 遇 HookAsk 立即中止未执行调用并返回 ApprovalSignal（零副作用、不伪造错误）；
+//   - 遇 HookDeny 短路为 "BLOCKED: " + Reason 的 IsError 结果；
+//   - 遇 BeforeExecute error Fail-Closed 短路为 IsError 结果。
+func preflightTools(ctx context.Context, views []CallView, hooks []tool.ToolHook) ([]preparedCall, *ApprovalSignal) {
+	out := make([]preparedCall, len(views))
+	for i, v := range views {
+		if !v.ArgsValid {
+			out[i] = preparedCall{
+				view:         v,
+				hookCtx:      ctx,
+				shortCircuit: true,
+				result: tool.ToolResult{
+					CallID:  v.Call.ID,
+					Name:    v.Call.Name,
+					IsError: true,
+					Content: truncateRunes(InvalidArgsText),
+				},
+			}
+			continue
+		}
+		hookCtx := ctx
+		executed := 0
+		short := false
+		var shortRes tool.ToolResult
+		for _, hk := range hooks {
+			if hk == nil {
+				continue
+			}
+			nextCtx, dec, err := hk.BeforeExecute(hookCtx, v.Call, v.Args)
+			if err != nil {
+				short = true
+				shortRes = tool.ToolResult{
+					CallID:  v.Call.ID,
+					Name:    v.Call.Name,
+					IsError: true,
+					Content: truncateRunes(err.Error()),
+				}
+				break
+			}
+			switch dec.Action {
+			case tool.HookAsk:
+				return nil, &ApprovalSignal{Call: v.Call, Args: v.Args, Decision: dec}
+			case tool.HookDeny:
+				short = true
+				shortRes = tool.ToolResult{
+					CallID:  v.Call.ID,
+					Name:    v.Call.Name,
+					IsError: true,
+					Content: truncateRunes("BLOCKED: " + dec.Reason),
+				}
+			default:
+				if nextCtx != nil {
+					hookCtx = nextCtx
+				}
+				executed++
+			}
+			if short {
+				break
+			}
+		}
+		out[i] = preparedCall{
+			view:          v,
+			hookCtx:       hookCtx,
+			executedHooks: executed,
+			shortCircuit:  short,
+			result:        shortRes,
+		}
+	}
+	return out, nil
+}
+
+// runPreparedCall 执行单条已过前置预检的工具调用：
+// 独立派生 ToolTimeout 子 ctx → reg.Invoke → 逆序执行 AfterExecute（先见未截断原文）→ truncateRunes。
+func runPreparedCall(reg *tool.Registry, p preparedCall, hooks []tool.ToolHook, timeout time.Duration) tool.ToolResult {
+	if p.shortCircuit {
+		return p.result
+	}
+	toolCtx := p.hookCtx
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		toolCtx, cancel = context.WithTimeout(p.hookCtx, timeout)
+		defer cancel()
+	}
+	result := reg.Invoke(toolCtx, p.view.Call)
+	// 按洋葱模型逆序调用已通过的 AfterExecute（让后置护栏如 Evidence 落盘看到完整原始输出）。
+	if p.executedHooks > 0 {
+		applied := 0
+		active := make([]tool.ToolHook, 0, p.executedHooks)
+		for _, hk := range hooks {
+			if hk == nil {
+				continue
+			}
+			active = append(active, hk)
+			applied++
+			if applied == p.executedHooks {
+				break
+			}
+		}
+		for i := len(active) - 1; i >= 0; i-- {
+			result = active[i].AfterExecute(p.hookCtx, p.view.Call, p.view.Args, result)
+		}
 	}
 	result.Content = truncateRunes(result.Content)
 	return result
+}
+
+func executeToolsSerial(reg *tool.Registry, prepared []preparedCall, seq []llm.Message,
+	cfg Config, h Hooks) ([]llm.Message, error) {
+	for _, p := range prepared {
+		if h.OnToolCall != nil {
+			if herr := h.OnToolCall(p.view); herr != nil {
+				return seq, herr
+			}
+		}
+		result := runPreparedCall(reg, p, cfg.ToolHooks, cfg.ToolTimeout)
+		if h.OnToolResult != nil {
+			if herr := h.OnToolResult(p.view, result); herr != nil {
+				return seq, herr
+			}
+		}
+		seq = append(seq, llm.Message{Role: llm.RoleTool, Content: result.Content,
+			ToolCallID: p.view.Call.ID, ToolName: p.view.Call.Name})
+	}
+	return seq, nil
+}
+
+// executeToolsConcurrent 以有界信号量并发执行同轮工具调用，按原始索引收集结果，
+// 全部完成后在主 goroutine 严格按原序触发 OnToolResult 并写入 seq。
+func executeToolsConcurrent(reg *tool.Registry, prepared []preparedCall, seq []llm.Message,
+	cfg Config, h Hooks) ([]llm.Message, error) {
+	if h.OnToolCall != nil {
+		for _, p := range prepared {
+			if herr := h.OnToolCall(p.view); herr != nil {
+				return seq, herr
+			}
+		}
+	}
+	results := make([]tool.ToolResult, len(prepared))
+	sem := make(chan struct{}, cfg.MaxConcurrentTools)
+	var wg sync.WaitGroup
+	for i, p := range prepared {
+		wg.Add(1)
+		go func(idx int, pc preparedCall) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			results[idx] = runPreparedCall(reg, pc, cfg.ToolHooks, cfg.ToolTimeout)
+		}(i, p)
+	}
+	wg.Wait()
+
+	for i, p := range prepared {
+		result := results[i]
+		if h.OnToolResult != nil {
+			if herr := h.OnToolResult(p.view, result); herr != nil {
+				return seq, herr
+			}
+		}
+		seq = append(seq, llm.Message{Role: llm.RoleTool, Content: result.Content,
+			ToolCallID: p.view.Call.ID, ToolName: p.view.Call.Name})
+	}
+	return seq, nil
 }
 
 // truncateRunes 工具结果按 rune 截断（中文不裂半字），超长以省略号标记。
@@ -299,4 +507,166 @@ func truncateRunes(s string) string {
 		return s
 	}
 	return string(r[:MaxResultRunes]) + "…"
+}
+
+type contextCompactor interface {
+	CompactWithContext(ctx context.Context, msgs []llm.Message) []llm.Message
+}
+
+func applyCompaction(ctx context.Context, c Compactor, seq []llm.Message) []llm.Message {
+	if cc, ok := c.(contextCompactor); ok {
+		return cc.CompactWithContext(ctx, seq)
+	}
+	return c.Compact(seq)
+}
+
+// appendTransient 返回在 base 副本末尾追加瞬态消息的新切片，绝不修改 base 底层数组。
+func appendTransient(base []llm.Message, extra ...llm.Message) []llm.Message {
+	out := make([]llm.Message, len(base), len(base)+len(extra))
+	copy(out, base)
+	return append(out, extra...)
+}
+
+// runRoundWithRetry 在 runRound 外层提供按需开启的有界指数退避重试（GenerateRetries <= 1 不重试）。
+// 以下情形绝不重试：钩子中止错误（hookErr）、上下文取消（ctx.Err() != nil）、
+// 永久性客户端错误（InvalidRequest / Auth）、或已通过 OnDelta 向调用方吐出流式片段（防重复文本）。
+func runRoundWithRetry(ctx context.Context, client *llm.Client, msgs []llm.Message, opts *llm.CallOptions,
+	cfg Config, h Hooks, round int) (fin *llm.Final, callErr error, hookErr error) {
+	var roundStarted bool
+	maxAttempts := cfg.GenerateRetries
+	if maxAttempts <= 1 {
+		fin, callErr, hookErr, _ = runRound(ctx, client, msgs, opts, cfg, h, round, &roundStarted)
+		return fin, callErr, hookErr
+	}
+	for attempt := 1; ; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err(), nil
+		}
+		var emitted bool
+		fin, callErr, hookErr, emitted = runRound(ctx, client, msgs, opts, cfg, h, round, &roundStarted)
+		if callErr == nil || hookErr != nil || ctx.Err() != nil || emitted || !isRetryableRoundErr(callErr) || attempt >= maxAttempts {
+			return fin, callErr, hookErr
+		}
+		delay := backoffDelay(retryBaseDelay, attempt, maxGenerateRetryDelay)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fin, ctx.Err(), nil
+		case <-timer.C:
+		}
+	}
+}
+
+// isRetryableRoundErr 判断应用层重试是否应放行该错误：明确归类为永久性请求/鉴权错误时不重试。
+func isRetryableRoundErr(err error) bool {
+	if class, ok := llm.Classify(err); ok {
+		switch class {
+		case llm.ClassInvalidRequest, llm.ClassAuth:
+			return false
+		}
+	}
+	return true
+}
+
+// backoffDelay 计算第 attempt 次失败后的有界指数退避时长（base << (attempt-1)，封顶 maxDelay）。
+// 封顶移位数防止 Go 移位溢出导致延迟塌缩为 0。
+func backoffDelay(base time.Duration, attempt int, maxDelay time.Duration) time.Duration {
+	if base <= 0 {
+		base = 200 * time.Millisecond
+	}
+	shift := attempt - 1
+	if shift < 0 {
+		shift = 0
+	}
+	if shift > 32 {
+		return maxDelay
+	}
+	if d := base << uint(shift); d > maxDelay || d <= 0 {
+		return maxDelay
+	} else {
+		return d
+	}
+}
+
+// stallTracker 维护双模式停滞检测状态：
+//   - 配置 ProgressTools 时：统计连续未调用进展工具的轮数；
+//   - 未配置 ProgressTools 时（退化模式）：统计连续调用完全相同 (tool_name, canonical_args) 的轮数。
+type stallTracker struct {
+	window      int
+	text        string
+	progressSet map[string]bool
+	streak      int
+	lastSig     string
+}
+
+func newStallTracker(cfg Config) *stallTracker {
+	t := &stallTracker{
+		window: cfg.StallWindow,
+		text:   cfg.StallNudgeText,
+	}
+	if len(cfg.ProgressTools) > 0 {
+		t.progressSet = make(map[string]bool, len(cfg.ProgressTools))
+		for _, name := range cfg.ProgressTools {
+			t.progressSet[name] = true
+		}
+	}
+	return t
+}
+
+func (t *stallTracker) nudgeText() string {
+	if t.text != "" {
+		return t.text
+	}
+	return defaultStallNudgeText
+}
+
+func (t *stallTracker) consumeNudge() bool {
+	if t.window <= 0 || t.streak < t.window {
+		return false
+	}
+	t.streak = 0
+	t.lastSig = ""
+	return true
+}
+
+func (t *stallTracker) observe(views []CallView) {
+	if t.window <= 0 {
+		return
+	}
+	if len(t.progressSet) > 0 {
+		for _, v := range views {
+			if t.progressSet[v.Call.Name] {
+				t.streak = 0
+				return
+			}
+		}
+		t.streak++
+		return
+	}
+	sig := canonicalCallSignature(views)
+	if sig == t.lastSig {
+		t.streak++
+	} else {
+		t.lastSig = sig
+		t.streak = 1
+	}
+}
+
+// canonicalCallSignature 将单轮工具调用规范化为确定性签名：
+// json.Marshal 对 map[string]any 按键字典序序列化，消除 JSON 键序与空白差异。
+func canonicalCallSignature(views []CallView) string {
+	parts := make([]string, len(views))
+	for i, v := range views {
+		var argStr string
+		if v.ArgsValid {
+			if b, err := json.Marshal(v.Args); err == nil {
+				argStr = string(b)
+			}
+		} else {
+			argStr = strings.TrimSpace(string(v.Call.Arguments))
+		}
+		parts[i] = v.Call.Name + ":" + argStr
+	}
+	return strings.Join(parts, "|")
 }
