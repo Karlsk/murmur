@@ -379,3 +379,128 @@ func TestTestTraces_ListCursorAndGetOwnership(t *testing.T) {
 		assert.ErrorIs(t, err, agentapi.ErrTestTraceNotFound)
 	})
 }
+
+func TestTestRun_Round2DurationExcludesToolLatency(t *testing.T) {
+	agent := sampleAgent(7)
+	agent.MaxRounds = 4
+
+	st := &stubStore{
+		getByID:        func(context.Context, uint64) (*Agent, error) { return agent, nil },
+		listMCPServers: func(context.Context, uint64) ([]uint64, error) { return []uint64{1}, nil },
+		createTestTrace: func(_ context.Context, tr *AgentTestTrace) error {
+			tr.ID = 701
+			return nil
+		},
+	}
+	mcpStub := &stubMCPClient{
+		toolSourceFor: func(mcpapi.ToolSourceReq) tool.Source {
+			return &staticToolSource{
+				defs: []tool.ToolDef{{Name: "s1__slow_tool", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+				invoke: func(_ context.Context, call tool.ToolCall) tool.ToolResult {
+					time.Sleep(80 * time.Millisecond)
+					return tool.ToolResult{CallID: call.ID, Name: call.Name, Content: "done"}
+				},
+			}
+		},
+	}
+	models := &stubModels{
+		resolveLLMConfig: func(context.Context, providerapi.ResolveLLMConfigReq) (*providerapi.LLMConfig, error) {
+			return &providerapi.LLMConfig{ProviderName: "openai", Kind: "openai", ModelID: "gpt-4o", APIKey: "sk-test"}, nil
+		},
+	}
+	streamer := &fakeGenStreamer{
+		gen: func(_ context.Context, call int) (*schema.Message, error) {
+			if call == 1 {
+				return &schema.Message{
+					Role:      schema.Assistant,
+					ToolCalls: []schema.ToolCall{{ID: "c1", Function: schema.FunctionCall{Name: "s1__slow_tool", Arguments: `{}`}}},
+				}, nil
+			}
+			return &schema.Message{Role: schema.Assistant, Content: "fast final answer"}, nil
+		},
+	}
+	execRec := &fakeExecWriter{}
+	svc := New(st, models, mcpStub, &stubCache{},
+		WithLLMClients(&fakeClientFactory{client: llm.NewClient("openai", fastLLMProfile(), streamer)}),
+		WithExecutions(execRec),
+	)
+
+	res, err := svc.TestRun(context.Background(), agentapi.TestAgentReq{AgentID: 7, Prompt: "run slow tool"})
+	require.NoError(t, err)
+	assert.Equal(t, "succeeded", res.Status)
+
+	var round2LLMDur, toolDur int
+	for _, ev := range res.Events {
+		if ev.Type == "tool_result" {
+			toolDur = ev.DurationMs
+		}
+		if ev.Type == "llm_call" && ev.Round == 2 {
+			round2LLMDur = ev.DurationMs
+		}
+	}
+	assert.GreaterOrEqual(t, toolDur, 70, "工具耗时应反映真实 80ms 休眠")
+	assert.Less(t, round2LLMDur, 60, "第 2 轮 llm_call 耗时不得混入第 1 轮工具执行耗时")
+	require.Len(t, execRec.rows, 2)
+	assert.Less(t, int(execRec.rows[1].DurationMs), 60, "第 2 轮 execution 耗时不得混入工具耗时")
+}
+
+func TestTestRun_CancelledContextStillPersistsTrace(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	agent := sampleAgent(7)
+	agent.MaxRounds = 4
+
+	var (
+		savedTrace *AgentTestTrace
+		persistErr error
+	)
+	st := &stubStore{
+		getByID:        func(context.Context, uint64) (*Agent, error) { return agent, nil },
+		listMCPServers: func(context.Context, uint64) ([]uint64, error) { return []uint64{1}, nil },
+		createTestTrace: func(tctx context.Context, tr *AgentTestTrace) error {
+			persistErr = tctx.Err()
+			tr.ID = 702
+			cp := *tr
+			savedTrace = &cp
+			return nil
+		},
+	}
+	mcpStub := &stubMCPClient{
+		toolSourceFor: func(mcpapi.ToolSourceReq) tool.Source {
+			return &staticToolSource{
+				defs: []tool.ToolDef{{Name: "s1__cancel_me", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+				invoke: func(_ context.Context, call tool.ToolCall) tool.ToolResult {
+					cancel() // 工具执行后模拟客户端取消请求，触发轮间 res.Cancelled
+					return tool.ToolResult{CallID: call.ID, Name: call.Name, Content: "partial"}
+				},
+			}
+		},
+	}
+	models := &stubModels{
+		resolveLLMConfig: func(context.Context, providerapi.ResolveLLMConfigReq) (*providerapi.LLMConfig, error) {
+			return &providerapi.LLMConfig{ProviderName: "openai", Kind: "openai", ModelID: "gpt-4o", APIKey: "sk-test"}, nil
+		},
+	}
+	streamer := &fakeGenStreamer{
+		gen: func(_ context.Context, call int) (*schema.Message, error) {
+			return &schema.Message{
+				Role:      schema.Assistant,
+				ToolCalls: []schema.ToolCall{{ID: "c1", Function: schema.FunctionCall{Name: "s1__cancel_me", Arguments: `{}`}}},
+			}, nil
+		},
+	}
+
+	svc := New(st, models, mcpStub, &stubCache{},
+		WithLLMClients(&fakeClientFactory{client: llm.NewClient("openai", fastLLMProfile(), streamer)}),
+	)
+
+	res, err := svc.TestRun(ctx, agentapi.TestAgentReq{AgentID: 7, Prompt: "cancel mid-run"})
+	require.NoError(t, err)
+	assert.NoError(t, persistErr, "取消后落盘 Trace 须使用 WithoutCancel 派生 ctx")
+	assert.Equal(t, "702", res.TraceID)
+	assert.Equal(t, "failed", res.Status)
+	assert.Contains(t, res.ErrorMsg, "取消")
+	require.NotNil(t, savedTrace)
+	assert.Equal(t, "failed", savedTrace.Status)
+}

@@ -156,7 +156,7 @@ func failMCPServer(c *gin.Context, err error) {
 	case errors.Is(err, mcpapi.ErrMCPServerNameConflict):
 		respond.Fail(c, http.StatusConflict, mcpapi.ErrMCPServerNameConflict.Error(), "同名 MCP Server 已存在")
 	case errors.Is(err, mcpapi.ErrMCPServerInUse):
-		respond.Fail(c, http.StatusConflict, mcpapi.ErrMCPServerInUse.Error(), "有 Agent 绑定了该 Server 的工具，无法删除；可先解绑或改为停用")
+		respond.Fail(c, http.StatusConflict, mcpapi.ErrMCPServerInUse.Error(), "有 Agent 绑定了该 Server 或其工具，无法删除；可先解绑或改为停用")
 	case errors.Is(err, mcpapi.ErrMCPToolNotFound):
 		respond.Fail(c, http.StatusNotFound, mcpapi.ErrMCPToolNotFound.Error(), "工具不存在（未 discover 入库或名字有误）")
 	case errors.Is(err, mcpapi.ErrMCPToolCallFailed):

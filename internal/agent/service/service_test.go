@@ -638,7 +638,7 @@ func TestGet_CacheHit(t *testing.T) {
 	st := &stubStore{}
 	cm := &stubCache{get: func(ctx context.Context, name, key string, dst any) (bool, error) {
 		assert.Equal(t, cache.NameAgent, name)
-		assert.Equal(t, "detail:1", key)
+		assert.Equal(t, "detail:v2:1", key)
 		d := dst.(*agentapi.AgentDetailSchema)
 		d.ID = "1"
 		d.Name = "缓存里的助手"
@@ -668,7 +668,7 @@ func TestGet_CacheMiss(t *testing.T) {
 	assert.Equal(t, "客服助手", resp.Name)
 	assert.Equal(t, []string{"10", "12"}, resp.ToolIDs, "绑定 id 字符串化")
 	assert.Equal(t, []string{"7", "8"}, resp.KnowledgeBaseIDs, "KB 绑定 id 字符串化")
-	assert.Equal(t, "detail:1", setKey)
+	assert.Equal(t, "detail:v2:1", setKey)
 	detail, ok := setVal.(agentapi.AgentDetailSchema)
 	assert.True(t, ok)
 	assert.Equal(t, []string{"10", "12"}, detail.ToolIDs, "缓存载荷含绑定明细")
@@ -814,7 +814,7 @@ func TestUpdate_Happy(t *testing.T) {
 	assert.Equal(t, 1, st.calls.createTools, "后插")
 	assert.Equal(t, 1, st.calls.deleteKBs, "KB 绑定先删")
 	assert.Equal(t, 1, st.calls.createKBs, "后插")
-	assert.Equal(t, []string{"detail:1"}, cm.deletedKeys, "提交后写时删 key")
+	assert.Equal(t, []string{"detail:v2:1"}, cm.deletedKeys, "提交后写时删 key")
 }
 
 func TestUpdate_NotFound(t *testing.T) {
@@ -933,7 +933,7 @@ func TestDelete_Happy(t *testing.T) {
 	err := svc.Delete(context.Background(), agentapi.DeleteAgentReq{ID: 1})
 	assert.NoError(t, err)
 	assert.Equal(t, 1, st.calls.deleteAgent)
-	assert.Equal(t, []string{"detail:1"}, cm.deletedKeys)
+	assert.Equal(t, []string{"detail:v2:1"}, cm.deletedKeys)
 }
 
 func TestDelete_NotFound(t *testing.T) {
@@ -981,7 +981,7 @@ func TestBindTools_FullReplace(t *testing.T) {
 	assert.Equal(t, 1, st.calls.deleteTools, "全量替换先清空")
 	assert.Equal(t, 1, st.calls.createTools, "后插新绑定")
 	assert.Equal(t, []uint64{10, 12}, gotCreated)
-	assert.Equal(t, []string{"detail:1"}, cm.deletedKeys, "提交后写时删 key")
+	assert.Equal(t, []string{"detail:v2:1"}, cm.deletedKeys, "提交后写时删 key")
 }
 
 func TestBindTools_EmptyUnbindsAll(t *testing.T) {
@@ -1159,7 +1159,7 @@ func TestUpdate_ReplacesSkillsAndMCPServers(t *testing.T) {
 	assert.Equal(t, 1, st.calls.createSkills)
 	assert.Equal(t, 1, st.calls.deleteMCPServers)
 	assert.Equal(t, 1, st.calls.createMCPServers)
-	assert.Equal(t, []string{"detail:1"}, cm.deletedKeys)
+	assert.Equal(t, []string{"detail:v2:1"}, cm.deletedKeys)
 }
 
 func TestGet_ReturnsSkillsAndMCPServersNonNil(t *testing.T) {

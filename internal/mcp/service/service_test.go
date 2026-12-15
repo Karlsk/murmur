@@ -466,17 +466,21 @@ func TestDelete_NotFound(t *testing.T) {
 }
 
 func TestDelete_InUse(t *testing.T) {
-	// 有 Agent 绑定该 server 的工具：agent_tools.tool_id FK RESTRICT 抛 23503
-	//（约束名 fk_agent_tools_tool_id，迁移 00021 显式命名）→ 挡删。
-	st := &stubStore{deleteServer: func(ctx context.Context, id uint64) error {
-		return fkErrNamed("fk_agent_tools_tool_id")
-	}}
-	cm := &stubCache{}
-	svc, _ := newSvc(st, cm, noDialer())
+	// 有 Agent 绑定该 server 的精细工具（00021 fk_agent_tools_tool_id）或整服绑定
+	//（00024 agent_mcp_servers_mcp_server_id_fkey）→ FK RESTRICT 23503 翻译为 ErrMCPServerInUse。
+	for _, constraint := range []string{"fk_agent_tools_tool_id", "agent_mcp_servers_mcp_server_id_fkey"} {
+		t.Run(constraint, func(t *testing.T) {
+			st := &stubStore{deleteServer: func(ctx context.Context, id uint64) error {
+				return fkErrNamed(constraint)
+			}}
+			cm := &stubCache{}
+			svc, _ := newSvc(st, cm, noDialer())
 
-	err := svc.Delete(context.Background(), mcpapi.DeleteMCPServerReq{ID: 1})
-	assert.ErrorIs(t, err, mcpapi.ErrMCPServerInUse)
-	assert.Empty(t, cm.deletedKeys, "删除被挡 DB 未变，不失效缓存")
+			err := svc.Delete(context.Background(), mcpapi.DeleteMCPServerReq{ID: 1})
+			assert.ErrorIs(t, err, mcpapi.ErrMCPServerInUse)
+			assert.Empty(t, cm.deletedKeys, "删除被挡 DB 未变，不失效缓存")
+		})
+	}
 }
 
 func TestDelete_OtherFKNotTranslated(t *testing.T) {

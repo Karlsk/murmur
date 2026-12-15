@@ -116,7 +116,7 @@ func (h *Handler) delete(c *gin.Context) {
 }
 
 // bindTools 全量替换 Agent 的工具绑定（PUT /agents/{id}/mcp-tools，mcp 管理批）：
-// 两段绑定——先路径 :id 再 body（tool_ids 数组，空数组 = 解绑全部）；上限 10 由
+// 两段绑定——先路径 :id 再 body（tool_ids 数组，空数组 = 解绑全部）；上限 64 由
 // binding tag + Validate 挡。工具不存在 → 404；所属 server 停用 → 400（errs 通用哨兵）。
 func (h *Handler) bindTools(c *gin.Context) {
 	var idReq agentapi.GetAgentReq

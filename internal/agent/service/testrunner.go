@@ -31,6 +31,7 @@ const (
 	testRunMaxConcurrentTools = 4
 	testRunStallWindow        = 3
 	testRunContextWindow      = 128_000
+	testTracePersistTimeout   = 5 * time.Second
 	maxTraceTextRunes         = reactloop.MaxResultRunes
 )
 
@@ -229,6 +230,8 @@ func (s *agentService) TestRun(ctx context.Context, req agentapi.TestAgentReq) (
 			mu.Lock()
 			rnd := currentRnd
 			started, ok := toolStarted[v.Call.ID]
+			// 重置下一轮 LLM 计时起点，避免把工具执行耗时混入下一轮 llm_call / executions 的 DurationMs。
+			roundStart = now
 			mu.Unlock()
 			if !ok {
 				started = now
@@ -361,7 +364,9 @@ func (s *agentService) persistTestTrace(ctx context.Context, a *Agent, modelName
 		CreatedBy:  createdBy,
 	}
 	traceID := ""
-	if err := s.store.CreateTestTrace(ctx, tr); err != nil {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), testTracePersistTimeout)
+	defer cancel()
+	if err := s.store.CreateTestTrace(persistCtx, tr); err != nil {
 		slog.WarnContext(ctx, "agent test runner: persist trace failed", "agent_id", a.ID, "err", err)
 	} else if tr.ID > 0 {
 		traceID = strconv.FormatUint(tr.ID, 10)
@@ -406,7 +411,9 @@ func (s *agentService) recordTestExecution(ctx context.Context, a *Agent, resolv
 		row.CompletionTokens = fin.Usage.Output
 		row.TotalTokens = fin.Usage.Input + fin.Usage.Output
 	}
-	if err := s.execs.Create(ctx, row); err != nil {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), testTracePersistTimeout)
+	defer cancel()
+	if err := s.execs.Create(persistCtx, row); err != nil {
 		slog.WarnContext(ctx, "agent test runner: record execution failed", "agent_id", a.ID, "round", round, "err", err)
 	}
 }

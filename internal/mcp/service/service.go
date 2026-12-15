@@ -83,8 +83,10 @@ const (
 	pgCodeUniqueViolation = "23505"
 	pgCodeFKViolation     = "23503"
 	// fkAgentToolsToolID agent_tools.tool_id 外键约束名（迁移 00021 显式命名），
-	// Delete 撞 23503 的分发依据。
-	fkAgentToolsToolID = "fk_agent_tools_tool_id"
+	// fkAgentMCPServersServerID agent_mcp_servers.mcp_server_id 外键约束名（迁移 00024），
+	// 二者共同作为 Delete 撞 23503 的分发依据。
+	fkAgentToolsToolID        = "fk_agent_tools_tool_id"
+	fkAgentMCPServersServerID = "agent_mcp_servers_mcp_server_id_fkey"
 )
 
 // maxErrMessageLen discover 失败摘要截断上限（装进响应字段，防上游错误刷屏）。
@@ -438,14 +440,14 @@ func isUniqueViolation(err error) bool {
 }
 
 // translateDeleteFK Delete 的 23503 按约束名分发：fk_agent_tools_tool_id（有
-// Agent 绑定挡删）→ ErrMCPServerInUse；其余 23503 不翻译（mcp_servers 无其他
-// 引用方，理论不达），由调用方原样包装上抛。非 23503 返回 false。
+// Agent 绑定精细工具）或 agent_mcp_servers_mcp_server_id_fkey（00024 整服绑定挡删）
+// → ErrMCPServerInUse；其余 23503 不翻译，由调用方原样包装上抛。非 23503 返回 false。
 func translateDeleteFK(err error) (error, bool) {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != pgCodeFKViolation {
 		return nil, false
 	}
-	if pgErr.ConstraintName == fkAgentToolsToolID {
+	if pgErr.ConstraintName == fkAgentToolsToolID || pgErr.ConstraintName == fkAgentMCPServersServerID {
 		return mcpapi.ErrMCPServerInUse, true
 	}
 	return nil, false

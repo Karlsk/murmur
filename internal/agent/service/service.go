@@ -106,8 +106,8 @@ type cacheManager interface {
 
 // agent-cache 的 key 形态（全键 = hify:cache:agent-cache:{以下}，前缀由 cache 包拼接）。
 // 只缓存详情（chat 引擎按 id 读配置的路径）；列表是低频管理页查询，不进缓存——
-// 失效矩阵只有一条边（detail:{id}），无需维护 list key。
-const cacheKeyDetail = "detail:%d"
+// 失效矩阵只有一条边（detail:v2:{id}，00024 升级结构版本隔离旧缓存），无需维护 list key。
+const cacheKeyDetail = "detail:v2:%d"
 
 // pgCodeFKViolation PG 外键违例错误码（constraint_violation 类）。
 const pgCodeFKViolation = "23503"
@@ -462,7 +462,7 @@ func (s *agentService) Delete(ctx context.Context, req agentapi.DeleteAgentReq) 
 
 // BindTools 全量替换 Agent 的工具绑定（PUT /agents/{id}/mcp-tools）：agent 存在性 →
 // 工具绑定预检（与 Create / Update 同款 checkTools：存在且所属 server 启用）→ 事务内
-// 先删后插 → 提交后失效详情缓存。空数组 = 解绑全部；上限 10（MaxToolBindings）由
+// 先删后插 → 提交后失效详情缓存。空数组 = 解绑全部；上限 64（MaxToolBindings）由
 // req 的 binding tag + Validate 挡（server_mgmt_spec.md §5）。
 // 错误：agentapi.ErrAgentNotFound、agentapi.ErrToolNotFound（GetToolsByIDs 预检翻译 +
 // FK 23503 兜底并发删）、errs.ErrValidationFailed（工具所属 MCP Server 已停用，400）。
