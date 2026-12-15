@@ -206,3 +206,33 @@ func TestGuardrailHook_Redis15sReadOnlyCacheAndFailOpen(t *testing.T) {
 	assert.Equal(t, tool.HookAllow, dec.Action)
 	assert.Nil(t, dec.CachedResult, "Redis 故障自动 Fail-Open 回源，不阻断排障")
 }
+
+func TestGuardrailHook_UnmatchedPermissiveNotCached(t *testing.T) {
+	// 未绑定权限组或 PERMISSIVE 模式下未命中任何 L0_READ_ONLY 规则的工具（可能是写工具），
+	// 严禁写入 15s 只读缓存，确保同参二次写调用不会被静默吞掉。
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	st := &stubStore{}
+	gSvc, _ := New(st, WithRedis(rdb))
+	hk := gSvc.BuildToolHook(guardrailapi.HookScope{
+		SafetyMode: guardrailapi.SafetyModePermissive,
+	})
+
+	call1 := tool.ToolCall{ID: "w1", Name: "s1__create_ticket"}
+	args := map[string]any{"title": "bgp flap"}
+	_, dec1, err := hk.BeforeExecute(context.Background(), call1, args)
+	require.NoError(t, err)
+	assert.Equal(t, tool.HookAllow, dec1.Action)
+	assert.Nil(t, dec1.CachedResult)
+	hk.AfterExecute(context.Background(), call1, args, tool.ToolResult{CallID: "w1", Name: call1.Name, Content: "ticket-1"})
+
+	// 第二次同参调用：不得命中只读缓存，且 Redis 中无对应 ro 缓存键
+	call2 := tool.ToolCall{ID: "w2", Name: "s1__create_ticket"}
+	_, dec2, err := hk.BeforeExecute(context.Background(), call2, args)
+	require.NoError(t, err)
+	assert.Equal(t, tool.HookAllow, dec2.Action)
+	assert.Nil(t, dec2.CachedResult, "未显式标注 L0_READ_ONLY 的工具严禁命中 15s 只读缓存")
+	assert.Empty(t, mr.Keys(), "未显式标注 L0_READ_ONLY 的工具不得写入 Redis 只读缓存")
+}

@@ -21,10 +21,11 @@ import (
 )
 
 const (
-	roCacheTTL         = 15 * time.Second
-	roCacheOpTimeout   = 200 * time.Millisecond
-	maxEvidenceRawLen  = 256 * 1024 // 256KB 原文落盘上限（超出截断并置 raw_truncated=true）
-	maxEvidenceSumRune = 300
+	roCacheTTL             = 15 * time.Second
+	roCacheOpTimeout       = 200 * time.Millisecond
+	evidencePersistTimeout = 5 * time.Second
+	maxEvidenceRawLen      = 256 * 1024 // 256KB 原文落盘上限（超出截断并置 raw_truncated=true）
+	maxEvidenceSumRune     = 300
 )
 
 type roCache interface {
@@ -148,9 +149,10 @@ func (h *guardrailHook) BeforeExecute(ctx context.Context, call tool.ToolCall, a
 		}
 	}
 
-	// 允许执行：记录起始时间；若为 L0_READ_ONLY 且配置了 Redis，尝试读取 15s 只读幂等缓存。
+	// 允许执行：记录起始时间；仅对经规则显式标注为 L0_READ_ONLY 且 Allow 的调用启用 15s 只读幂等缓存，
+	// 防止 PERMISSIVE / 未绑权限组下的未知或写工具被误缓存。
 	meta := callMeta{startedAt: time.Now()}
-	if eval.RiskLevel == string(swarmtypes.RiskReadOnly) && eval.Action == guardrailapi.ActionAllow && h.svc.cache != nil {
+	if eval.MatchedRuleID != nil && eval.RiskLevel == string(swarmtypes.RiskReadOnly) && eval.Action == guardrailapi.ActionAllow && h.svc.cache != nil {
 		ck := buildROCacheKey(call.Name, args)
 		meta.cacheKey = ck
 		meta.cacheable = true
@@ -223,7 +225,9 @@ func (h *guardrailHook) AfterExecute(ctx context.Context, call tool.ToolCall, ar
 		DurationMs:      durMs,
 		CollectedAt:     now,
 	}
-	if err := h.svc.store.CreateEvidence(context.WithoutCancel(ctx), ev); err != nil {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), evidencePersistTimeout)
+	defer cancel()
+	if err := h.svc.store.CreateEvidence(persistCtx, ev); err != nil {
 		slog.ErrorContext(ctx, "guardrail: persist tool evidence failed", "evidence_id", eid, "tool", call.Name, "err", err)
 		return res
 	}
@@ -254,7 +258,9 @@ func (h *guardrailHook) recordBlockedEvidence(ctx context.Context, call tool.Too
 		DurationMs:      0,
 		CollectedAt:     now,
 	}
-	if err := h.svc.store.CreateEvidence(context.WithoutCancel(ctx), ev); err != nil {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), evidencePersistTimeout)
+	defer cancel()
+	if err := h.svc.store.CreateEvidence(persistCtx, ev); err != nil {
 		slog.ErrorContext(ctx, "guardrail: persist blocked evidence failed", "evidence_id", eid, "tool", call.Name, "err", err)
 	}
 }

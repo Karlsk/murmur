@@ -257,20 +257,54 @@ func ValidateStdioCommand(command string) error {
 	args := fields[1:]
 	if strings.HasPrefix(base, "python") {
 		for _, a := range args {
-			if a == "-c" {
-				return fmt.Errorf("stdio python 命令禁止使用内联执行参数 -c")
+			if hasPythonInlineFlag(a) {
+				return fmt.Errorf("stdio python 命令禁止使用内联执行参数 %s", a)
 			}
 		}
 	}
 	if base == "node" {
 		for _, a := range args {
-			switch a {
-			case "-e", "--eval", "-p", "--print":
+			if hasNodeInlineFlag(a) {
 				return fmt.Errorf("stdio node 命令禁止使用内联执行参数 %s", a)
 			}
 		}
 	}
 	return nil
+}
+
+// hasPythonInlineFlag 检测 python -c / -c"..." / 组合短参 -uc 等内联执行参数，
+// 放行长参（--config）与模块运行（-m my_calc）。
+func hasPythonInlineFlag(arg string) bool {
+	if !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "--") || len(arg) < 2 {
+		return false
+	}
+	for _, ch := range arg[1:] {
+		if ch == 'c' {
+			return true
+		}
+		// -m / -W / -X 之后的字符属于该选项的值，不再按短参组合解析
+		if ch == 'm' || ch == 'W' || ch == 'X' {
+			return false
+		}
+	}
+	return false
+}
+
+// hasNodeInlineFlag 检测 node -e / -e"..." / -p / -p"..." / --eval / --eval=... / --print / --print=...，
+// 放行无关长参（如 --preserve-symlinks）。
+func hasNodeInlineFlag(arg string) bool {
+	switch {
+	case arg == "--eval" || strings.HasPrefix(arg, "--eval="):
+		return true
+	case arg == "--print" || strings.HasPrefix(arg, "--print="):
+		return true
+	case strings.HasPrefix(arg, "--"):
+		return false
+	case strings.HasPrefix(arg, "-e") || strings.HasPrefix(arg, "-p"):
+		return true
+	default:
+		return false
+	}
 }
 
 // ---- 跨模块 Req（MCPClientService；不含 binding tag——不经 HTTP 绑定） ----

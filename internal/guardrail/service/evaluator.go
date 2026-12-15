@@ -256,7 +256,8 @@ func evaluatePolicy(safetyMode string, rules []GuardrailRule, candidates []strin
 		out.Reason = "APPROVAL_ON_WRITE 模式下未标注只读的工具需人工审批"
 	default:
 		out.Action = guardrailapi.ActionAllow
-		out.RiskLevel = string(swarmtypes.RiskReadOnly)
+		// 未命中任何规则时不视作已证明只读，避免 PERMISSIVE/无组模式下的写工具误进 15s 只读缓存。
+		out.RiskLevel = string(swarmtypes.RiskLowWrite)
 		out.Reason = "默认放行"
 	}
 	return out
