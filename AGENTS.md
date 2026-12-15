@@ -1254,7 +1254,7 @@ HTTP 状态映射：
 |---|---|---|
 | `SKILL_NAME_CONFLICT` / `SKILL_NOT_FOUND` / `SKILL_IN_USE` | 409 / 404 / 409 | `skills`：技能名冲突 / 不存在 / 被 Agent 绑定不可删 |
 | `GUARDRAIL_BLOCKED` | 403 | `guardrail`：命中只读锁、工具白名单拒绝或参数高危正则拦截 |
-| `PERMISSION_GROUP_IN_USE` | 409 | `guardrail`：权限组正被 Agent 引用不可删 |
+| `PERMISSION_GROUP_NOT_FOUND` / `PERMISSION_GROUP_NAME_CONFLICT` / `PERMISSION_GROUP_IN_USE` | 404 / 409 / 409 | `guardrail`：权限组不存在 / 名称冲突 / 正被 Agent 引用不可删 |
 | `EVIDENCE_NOT_FOUND` / `EVIDENCE_CITATION_INVALID` | 404 / 422 | `guardrail` / `swarm`：证据不存在 / 最终结论引用了伪造的 `evidence_id` |
 | `SWARM_TEAM_NOT_PUBLISHED` / `SWARM_TEAM_INVALID` | 409 / 400 | `swarm`：战队未发布或成员配置非法（如缺少 coordinator） |
 | `SWARM_BUDGET_EXCEEDED` | 429 | `swarm`：超过单次 Run 的最大跳数 / 最大专家调用 / Token 预算 |
