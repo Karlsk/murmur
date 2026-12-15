@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	guardrailapi "github.com/Karlsk/murmur/internal/guardrail/api"
 	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
 	"github.com/Karlsk/murmur/internal/platform/respond"
 	providerapi "github.com/Karlsk/murmur/internal/provider/api"
@@ -213,6 +214,8 @@ func failAgent(c *gin.Context, err error) {
 		respond.Fail(c, http.StatusNotFound, mcpapi.ErrMCPServerNotFound.Error(), "绑定的 MCP Server 不存在")
 	case errors.Is(err, agentapi.ErrTestTraceNotFound):
 		respond.Fail(c, http.StatusNotFound, agentapi.ErrTestTraceNotFound.Error(), "试跑 Trace 不存在")
+	case errors.Is(err, guardrailapi.ErrPermissionGroupNotFound):
+		respond.Fail(c, http.StatusNotFound, guardrailapi.ErrPermissionGroupNotFound.Error(), "绑定的权限组不存在")
 	case errors.Is(err, providerapi.ErrModelNotFound):
 		respond.Fail(c, http.StatusNotFound, providerapi.ErrModelNotFound.Error(), "模型不存在")
 	default:

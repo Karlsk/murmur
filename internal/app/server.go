@@ -30,6 +30,9 @@ import (
 	demohandler "github.com/Karlsk/murmur/internal/demo/handler"
 	demosvc "github.com/Karlsk/murmur/internal/demo/service"
 	demostore "github.com/Karlsk/murmur/internal/demo/store"
+	guardrailhandler "github.com/Karlsk/murmur/internal/guardrail/handler"
+	guardrailsvc "github.com/Karlsk/murmur/internal/guardrail/service"
+	guardrailstore "github.com/Karlsk/murmur/internal/guardrail/store"
 	mcphandler "github.com/Karlsk/murmur/internal/mcp/handler"
 	mcpsvc "github.com/Karlsk/murmur/internal/mcp/service"
 	mcpstore "github.com/Karlsk/murmur/internal/mcp/store"
@@ -138,18 +141,27 @@ func Run(cfg *config.Config) error {
 	skillsStore := skillsstore.New(gormDB)
 	skillsSvc := skillssvc.New(skillsStore)
 
+	// guardrail：权限组、参数级安全护栏、Redis 15s 只读缓存与全局不可变 Evidence（swarm-phase1 spec 04）。
+	guardrailStore := guardrailstore.New(gormDB)
+	guardrailSvc, evidenceSvc := guardrailsvc.New(guardrailStore,
+		guardrailsvc.WithMCPServers(mcpServerSvc),
+		guardrailsvc.WithRedis(rdb),
+	)
+
 	// executions 表写入（每次 LLM 调用一行；供 agent 单专家试跑 / workflow / chat 共用）。
 	execStore := logging.NewExecutionStore(gormDB)
 
 	// agent：依赖 provider 的 ModelService（主/备用模型预检 + 试跑期 ResolveLLMConfig）+
 	// mcp 的 MCPClientService（工具绑定预检 + 试跑期 ToolSourceFor）+ skills 的 SkillService
-	//（渐进披露 use_skill 与目录索引）+ llmManager / execStore（单专家独立试跑）。
+	//（渐进披露 use_skill 与目录索引）+ guardrail 的 GuardrailService（试跑期安全护栏 Hook）
+	// + llmManager / execStore（单专家独立试跑）。
 	// cache 用独立实例（NameAgent 命名空间隔离）；失效矩阵只有 detail:{id} 一条边——
 	// 列表是低频管理页查询，不进缓存（agent/service/service.go cacheKeyDetail 注释）。
 	agentStore := agentstore.New(gormDB)
 	agentCache := cache.New(rdb, cache.DefaultConfig()) // agent-cache：TTL 30min + 写时删 key
 	agentSvc := agentsvc.New(agentStore, modelSvc, mcpClientSvc, agentCache,
 		agentsvc.WithSkills(skillsSvc),
+		agentsvc.WithGuardrail(guardrailSvc),
 		agentsvc.WithLLMClients(llmManager),
 		agentsvc.WithExecutions(execStore),
 	)
@@ -225,6 +237,7 @@ func Run(cfg *config.Config) error {
 	providerhandler.New(providerSvc, modelSvc).RegisterRoutes(v1)          // provider：providers + models 双组 12 端点
 	mcphandler.New(mcpServerSvc).RegisterRoutes(v1)                        // mcp：mcp-servers 一组 7 端点（含 agent 侧 mcp-tools 绑定在 agenthandler）
 	skillshandler.New(skillsSvc).RegisterRoutes(v1)                        // skills：skills 一组 5 端点（SKILL.md 资产与渐进披露）
+	guardrailhandler.New(guardrailSvc, evidenceSvc).RegisterRoutes(v1)     // guardrail：permission-groups 6 端点 + evidences 查询 1 端点
 	agenthandler.New(agentSvc).RegisterRoutes(v1)                          // agent：agents 一组 9 端点（含 PUT /:id/mcp-tools 与单专家试跑/Trace）
 	raghandler.New(ragSvc, int(cfg.Rag.MaxUploadBytes)).RegisterRoutes(v1) // rag：KB + documents 两组 11 端点
 	workflowhandler.New(workflowSvc).RegisterRoutes(v1)                    // workflow：workflows 一组 7 端点

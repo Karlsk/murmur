@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	guardrailapi "github.com/Karlsk/murmur/internal/guardrail/api"
 	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
 	"github.com/Karlsk/murmur/internal/platform/authctx"
 	"github.com/Karlsk/murmur/internal/platform/errs"
@@ -255,13 +256,25 @@ func (s *agentService) TestRun(ctx context.Context, req agentapi.TestAgentReq) (
 		},
 	}
 
+	effectiveHooks := make([]tool.ToolHook, 0, len(s.toolHooks)+1)
+	if s.guardrail != nil {
+		agentID := a.ID
+		if gh := s.guardrail.BuildToolHook(guardrailapi.HookScope{
+			PermissionGroupID: a.PermissionGroupID,
+			ProducerAgentID:   &agentID,
+		}); gh != nil {
+			effectiveHooks = append(effectiveHooks, gh)
+		}
+	}
+	effectiveHooks = append(effectiveHooks, s.toolHooks...)
+
 	loopCfg := reactloop.Config{
 		MaxRounds:          maxRounds,
 		Stream:             false,
 		MaxConcurrentTools: testRunMaxConcurrentTools,
 		StallWindow:        testRunStallWindow,
 		Compactor:          reactloop.NewTokenBudgetCompactor(testRunContextWindow),
-		ToolHooks:          s.toolHooks, // spec 03 默认 nil，spec 04 组合根注入 GuardrailHook
+		ToolHooks:          effectiveHooks,
 	}
 
 	res, runErr := reactloop.Run(ctx, client, reg, msgs, callOpts, loopCfg, hooks)

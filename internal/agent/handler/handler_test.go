@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	guardrailapi "github.com/Karlsk/murmur/internal/guardrail/api"
 	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
 	"github.com/Karlsk/murmur/internal/platform/errs"
 	"github.com/Karlsk/murmur/internal/platform/swarmtypes"
@@ -306,6 +307,7 @@ func TestCreate_Sentinels(t *testing.T) {
 		{"工作流不存在（FK 23503 约束名分发翻译，spec 05）", agentapi.ErrWorkflowNotFound, agentapi.ErrWorkflowNotFound.Error(), http.StatusNotFound},
 		{"技能不存在（FK 23503 翻译，spec 03）", skillsapi.ErrSkillNotFound, skillsapi.ErrSkillNotFound.Error(), http.StatusNotFound},
 		{"MCP Server 不存在（FK 23503 翻译，spec 03）", mcpapi.ErrMCPServerNotFound, mcpapi.ErrMCPServerNotFound.Error(), http.StatusNotFound},
+		{"权限组不存在（FK 23503 翻译，spec 04）", guardrailapi.ErrPermissionGroupNotFound, guardrailapi.ErrPermissionGroupNotFound.Error(), http.StatusNotFound},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

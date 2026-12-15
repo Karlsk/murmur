@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	guardrailapi "github.com/Karlsk/murmur/internal/guardrail/api"
 	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
 	"github.com/Karlsk/murmur/internal/platform/cache"
 	"github.com/Karlsk/murmur/internal/platform/errs"
@@ -114,7 +115,10 @@ const pgCodeFKViolation = "23503"
 
 // fkAgentsWorkflow agents.workflow_id 外键约束名（迁移 00018 显式命名，
 // agents 行级写语句 23503 的分发依据——见 translateAgentFK）。
-const fkAgentsWorkflow = "fk_agents_workflow"
+const (
+	fkAgentsWorkflow        = "fk_agents_workflow"
+	fkAgentsPermissionGroup = "fk_agents_permission_group"
+)
 
 // 试跑执行器可选依赖窄接口（由组合根经 Option 注入，单测可独立 stub）。
 type (
@@ -126,6 +130,9 @@ type (
 	}
 	executionWriter interface {
 		Create(ctx context.Context, e *logging.Execution) error
+	}
+	guardrailHookBuilder interface {
+		BuildToolHook(scope guardrailapi.HookScope) tool.ToolHook
 	}
 )
 
@@ -152,6 +159,11 @@ func WithToolHooks(hooks ...tool.ToolHook) Option {
 	return func(s *agentService) { s.toolHooks = append([]tool.ToolHook(nil), hooks...) }
 }
 
+// WithGuardrail 注入安全护栏构造器，在单专家试跑时按当前 Agent 的 permission_group_id 实时构造 GuardrailHook。
+func WithGuardrail(g guardrailHookBuilder) Option {
+	return func(s *agentService) { s.guardrail = g }
+}
+
 // agentService 实现 agentapi.AgentService。
 type agentService struct {
 	store     Store
@@ -161,7 +173,8 @@ type agentService struct {
 	skills    skillResolver            // 可选：技能目录解析与 use_skill 工具源
 	clients   llmClientFactory         // 可选：单专家试跑 LLM Client 工厂
 	execs     executionWriter          // 可选：单专家试跑 executions 落库
-	toolHooks []tool.ToolHook          // 可选：试跑 ReAct 工具拦截钩子链（spec 04 接入）
+	guardrail guardrailHookBuilder     // 可选：单专家试跑按 Agent 作用域构建安全护栏 Hook（spec 04）
+	toolHooks []tool.ToolHook          // 可选：静态追加的工具拦截钩子链
 }
 
 // New 构造 AgentService；store / models / tools 由组合根注入（mcp service 的调用面
@@ -639,10 +652,14 @@ func translateAgentFK(err error) (error, bool) {
 	if !errors.As(err, &pgErr) || pgErr.Code != pgCodeFKViolation {
 		return nil, false
 	}
-	if pgErr.ConstraintName == fkAgentsWorkflow {
+	switch pgErr.ConstraintName {
+	case fkAgentsWorkflow:
 		return agentapi.ErrWorkflowNotFound, true
+	case fkAgentsPermissionGroup:
+		return guardrailapi.ErrPermissionGroupNotFound, true
+	default:
+		return providerapi.ErrModelNotFound, true
 	}
-	return providerapi.ErrModelNotFound, true
 }
 
 // resolveTemperature 未传 → 缺省 0.7；显式 0（严谨模式）合法，指针区分两者。

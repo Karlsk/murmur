@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	guardrailapi "github.com/Karlsk/murmur/internal/guardrail/api"
 	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
 	"github.com/Karlsk/murmur/internal/platform/cache"
 	"github.com/Karlsk/murmur/internal/platform/errs"
@@ -1280,4 +1281,17 @@ func TestListAgentCards(t *testing.T) {
 		assert.True(t, cards[0].Online)
 		assert.True(t, cards[1].Online)
 	})
+}
+
+func TestCreate_PermissionGroupFKNotFound(t *testing.T) {
+	pgID := uint64(404)
+	st := &stubStore{
+		createAgent: func(context.Context, *Agent) error { return fkErrNamed(fkAgentsPermissionGroup) },
+	}
+	_, err := newSvc(st, okModels(), &stubCache{}).Create(context.Background(), agentapi.CreateAgentReq{
+		Name:              "x",
+		ModelID:           5,
+		PermissionGroupID: &pgID,
+	})
+	assert.ErrorIs(t, err, guardrailapi.ErrPermissionGroupNotFound)
 }

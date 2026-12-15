@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	guardrailapi "github.com/Karlsk/murmur/internal/guardrail/api"
 	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
 	"github.com/Karlsk/murmur/internal/platform/authctx"
 	"github.com/Karlsk/murmur/internal/platform/errs"
@@ -378,6 +379,72 @@ func TestTestTraces_ListCursorAndGetOwnership(t *testing.T) {
 		_, err = svc.GetTestTrace(context.Background(), agentapi.GetTestTraceReq{AgentID: 2, TraceID: 10})
 		assert.ErrorIs(t, err, agentapi.ErrTestTraceNotFound)
 	})
+}
+
+type fakeGuardrailBuilder struct {
+	gotScope guardrailapi.HookScope
+	hook     tool.ToolHook
+}
+
+func (b *fakeGuardrailBuilder) BuildToolHook(scope guardrailapi.HookScope) tool.ToolHook {
+	b.gotScope = scope
+	return b.hook
+}
+
+func TestTestRun_WithGuardrailHookBlocksDeniedTool(t *testing.T) {
+	pgID := uint64(12)
+	agent := sampleAgent(7)
+	agent.PermissionGroupID = &pgID
+
+	st := &stubStore{
+		getByID:   func(context.Context, uint64) (*Agent, error) { return agent, nil },
+		listTools: func(context.Context, uint64) ([]uint64, error) { return []uint64{10}, nil },
+	}
+	var invoked bool
+	mcpStub := &stubMCPClient{
+		toolSourceFor: func(mcpapi.ToolSourceReq) tool.Source {
+			return &staticToolSource{
+				defs: []tool.ToolDef{{Name: "s1__reset_bgp", Description: "reset", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+				invoke: func(_ context.Context, call tool.ToolCall) tool.ToolResult {
+					invoked = true
+					return tool.ToolResult{CallID: call.ID, Name: call.Name, Content: "executed"}
+				},
+			}
+		},
+	}
+	models := &stubModels{
+		resolveLLMConfig: func(context.Context, providerapi.ResolveLLMConfigReq) (*providerapi.LLMConfig, error) {
+			return &providerapi.LLMConfig{ProviderName: "openai", Kind: "openai", ModelID: "gpt-4o", APIKey: "sk-test"}, nil
+		},
+	}
+	streamer := &fakeGenStreamer{
+		gen: func(_ context.Context, call int) (*schema.Message, error) {
+			if call == 1 {
+				return &schema.Message{
+					Role:      schema.Assistant,
+					ToolCalls: []schema.ToolCall{{ID: "c1", Function: schema.FunctionCall{Name: "s1__reset_bgp", Arguments: `{}`}}},
+				}, nil
+			}
+			return &schema.Message{Role: schema.Assistant, Content: "该操作已被安全护栏拒绝"}, nil
+		},
+	}
+	gb := &fakeGuardrailBuilder{
+		hook: &recordingHook{deny: map[string]string{"s1__reset_bgp": "STRICT_READ_ONLY 模式下禁止非只读工具"}},
+	}
+
+	svc := New(st, models, mcpStub, &stubCache{},
+		WithGuardrail(gb),
+		WithLLMClients(&fakeClientFactory{client: llm.NewClient("openai", fastLLMProfile(), streamer)}),
+	)
+
+	res, err := svc.TestRun(context.Background(), agentapi.TestAgentReq{AgentID: 7, Prompt: "重置 BGP"})
+	require.NoError(t, err)
+	assert.False(t, invoked, "GuardrailHook 拒绝后不得执行底层工具")
+	require.NotNil(t, gb.gotScope.PermissionGroupID)
+	assert.Equal(t, uint64(12), *gb.gotScope.PermissionGroupID)
+	require.NotNil(t, gb.gotScope.ProducerAgentID)
+	assert.Equal(t, uint64(7), *gb.gotScope.ProducerAgentID)
+	assert.Equal(t, "succeeded", res.Status)
 }
 
 func TestTestRun_Round2DurationExcludesToolLatency(t *testing.T) {
