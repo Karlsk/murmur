@@ -15,8 +15,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
 	"github.com/Karlsk/murmur/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/swarmtypes"
 	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	skillsapi "github.com/Karlsk/murmur/internal/skills/api"
 )
 
 // handler 测试：httptest 走绑定函数，验证状态码 + respond 信封结构 + 哨兵映射
@@ -31,6 +34,13 @@ type fakeSvc struct {
 	gotCreateToolIDs []uint64
 	gotUpdateID      uint64
 	gotUpdateToolIDs []uint64
+	gotListRole      string
+	gotTestReq       agentapi.TestAgentReq
+	gotListTraceReq  agentapi.ListTestTracesReq
+	gotGetTraceReq   agentapi.GetTestTraceReq
+	testResult       *agentapi.TestAgentResult
+	traceListResult  *agentapi.TestTraceListResult
+	traceDetail      *agentapi.TestTraceDetailSchema
 }
 
 func newFakeSvc() *fakeSvc {
@@ -65,6 +75,7 @@ func (f *fakeSvc) List(_ context.Context, req agentapi.ListAgentsReq) (*agentapi
 	if f.injected != nil {
 		return nil, f.injected
 	}
+	f.gotListRole = req.Role
 	ids := make([]uint64, 0, len(f.agents))
 	for id := range f.agents {
 		ids = append(ids, id)
@@ -121,6 +132,63 @@ func (f *fakeSvc) BindTools(_ context.Context, req agentapi.BindToolsReq) (*agen
 	return &agentapi.BindToolsSchema{ToolIDs: d.ToolIDs}, nil
 }
 
+func (f *fakeSvc) TestRun(_ context.Context, req agentapi.TestAgentReq) (*agentapi.TestAgentResult, error) {
+	if f.injected != nil {
+		return nil, f.injected
+	}
+	f.gotTestReq = req
+	if _, ok := f.agents[req.AgentID]; !ok {
+		return nil, agentapi.ErrAgentNotFound
+	}
+	if f.testResult != nil {
+		return f.testResult, nil
+	}
+	return &agentapi.TestAgentResult{TraceID: "101", Status: "succeeded", ModelName: "gpt-4o", Rounds: 1, Output: "ok", Events: []agentapi.TraceEventSchema{}}, nil
+}
+
+func (f *fakeSvc) ListTestTraces(_ context.Context, req agentapi.ListTestTracesReq) (*agentapi.TestTraceListResult, error) {
+	if f.injected != nil {
+		return nil, f.injected
+	}
+	f.gotListTraceReq = req
+	if _, ok := f.agents[req.AgentID]; !ok {
+		return nil, agentapi.ErrAgentNotFound
+	}
+	if f.traceListResult != nil {
+		return f.traceListResult, nil
+	}
+	return &agentapi.TestTraceListResult{Items: []agentapi.TestTraceSummarySchema{}, Limit: 20}, nil
+}
+
+func (f *fakeSvc) GetTestTrace(_ context.Context, req agentapi.GetTestTraceReq) (*agentapi.TestTraceDetailSchema, error) {
+	if f.injected != nil {
+		return nil, f.injected
+	}
+	f.gotGetTraceReq = req
+	if f.traceDetail == nil {
+		return nil, agentapi.ErrTestTraceNotFound
+	}
+	return f.traceDetail, nil
+}
+
+func (f *fakeSvc) GetAgentCard(_ context.Context, id uint64) (*swarmtypes.AgentCard, error) {
+	if f.injected != nil {
+		return nil, f.injected
+	}
+	d, ok := f.agents[id]
+	if !ok {
+		return nil, agentapi.ErrAgentNotFound
+	}
+	return &swarmtypes.AgentCard{AgentID: d.ID, Name: d.Name, Role: swarmtypes.RoleSpecialist, RuntimeKind: swarmtypes.RuntimeLocalReact, Online: true}, nil
+}
+
+func (f *fakeSvc) ListAgentCards(_ context.Context, _ []uint64) ([]swarmtypes.AgentCard, error) {
+	if f.injected != nil {
+		return nil, f.injected
+	}
+	return []swarmtypes.AgentCard{}, nil
+}
+
 func strIDs(ids []uint64) []string {
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -159,9 +227,12 @@ type envelope struct {
 		Message string `json:"message"`
 	} `json:"error"`
 	Meta *struct {
-		Page     int   `json:"page"`
-		PageSize int   `json:"page_size"`
-		Total    int64 `json:"total"`
+		Page       int     `json:"page"`
+		PageSize   int     `json:"page_size"`
+		Total      int64   `json:"total"`
+		Limit      int     `json:"limit"`
+		HasMore    bool    `json:"has_more"`
+		NextCursor *string `json:"next_cursor"`
 	} `json:"meta"`
 }
 
@@ -233,6 +304,8 @@ func TestCreate_Sentinels(t *testing.T) {
 		{"工具不存在（FK 翻译）", agentapi.ErrToolNotFound, agentapi.ErrToolNotFound.Error(), http.StatusNotFound},
 		{"知识库不存在（FK 翻译）", agentapi.ErrKnowledgeBaseNotFound, agentapi.ErrKnowledgeBaseNotFound.Error(), http.StatusNotFound},
 		{"工作流不存在（FK 23503 约束名分发翻译，spec 05）", agentapi.ErrWorkflowNotFound, agentapi.ErrWorkflowNotFound.Error(), http.StatusNotFound},
+		{"技能不存在（FK 23503 翻译，spec 03）", skillsapi.ErrSkillNotFound, skillsapi.ErrSkillNotFound.Error(), http.StatusNotFound},
+		{"MCP Server 不存在（FK 23503 翻译，spec 03）", mcpapi.ErrMCPServerNotFound, mcpapi.ErrMCPServerNotFound.Error(), http.StatusNotFound},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -272,6 +345,18 @@ func TestList_BadPageSize(t *testing.T) {
 	r := newTestRouter(newFakeSvc())
 	w := doReq(t, r, http.MethodGet, "/api/v1/agents?page_size=999", "")
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+}
+
+func TestList_RoleFilter(t *testing.T) {
+	svc := newFakeSvc()
+	r := newTestRouter(svc)
+
+	w := doReq(t, r, http.MethodGet, "/api/v1/agents?role=specialist", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "specialist", svc.gotListRole)
+
+	wBad := doReq(t, r, http.MethodGet, "/api/v1/agents?role=invalid_role", "")
+	assert.Equal(t, http.StatusBadRequest, wBad.Code, wBad.Body.String())
 }
 
 // ---- get ----
@@ -388,11 +473,15 @@ func TestBindTools_EmptyArrayUnbindsAll(t *testing.T) {
 }
 
 func TestBindTools_ValidationFailed(t *testing.T) {
+	over65 := make([]string, 65)
+	for i := range over65 {
+		over65[i] = strconv.Itoa(i + 1)
+	}
 	cases := []struct {
 		name string
 		body string
 	}{
-		{"tool_ids 超 10 个上限（binding max）", `{"tool_ids":[1,2,3,4,5,6,7,8,9,10,11]}`},
+		{"tool_ids 超 64 个上限（binding max）", `{"tool_ids":[` + strings.Join(over65, ",") + `]}`},
 		{"tool_id 含 0（binding dive gt=0）", `{"tool_ids":[10,0]}`},
 		{"tool_ids 重复（跨字段 Validate）", `{"tool_ids":[10,10]}`},
 		{"tool_ids 非数值", `{"tool_ids":[10,"12"]}`},
@@ -441,5 +530,84 @@ func TestBindTools_Sentinel(t *testing.T) {
 		e := parseEnvelope(t, w.Body.Bytes())
 		require.NotNil(t, e.Error)
 		assert.Equal(t, errs.ErrValidationFailed.Error(), e.Error.Code)
+	})
+}
+
+// ---- testRun & test-traces（swarm-phase1 spec 03） ----
+
+func TestTestRun_Endpoint(t *testing.T) {
+	t.Run("200 正常返回 TestAgentResult", func(t *testing.T) {
+		svc := newFakeSvc()
+		svc.agents[1] = agentapi.AgentDetailSchema{AgentSchema: agentapi.AgentSchema{Name: "BGP 路由专家"}}
+		r := newTestRouter(svc)
+
+		w := doReq(t, r, http.MethodPost, "/api/v1/agents/1/test", `{"prompt":"检查邻居状态"}`)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Equal(t, uint64(1), svc.gotTestReq.AgentID)
+		assert.Equal(t, "检查邻居状态", svc.gotTestReq.Prompt)
+		d := decodeData[agentapi.TestAgentResult](t, parseEnvelope(t, w.Body.Bytes()))
+		assert.Equal(t, "101", d.TraceID)
+		assert.Equal(t, "succeeded", d.Status)
+	})
+
+	t.Run("400 空 prompt", func(t *testing.T) {
+		r := newTestRouter(newFakeSvc())
+		w := doReq(t, r, http.MethodPost, "/api/v1/agents/1/test", `{"prompt":""}`)
+		assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	})
+
+	t.Run("404 Agent 不存在", func(t *testing.T) {
+		r := newTestRouter(newFakeSvc())
+		w := doReq(t, r, http.MethodPost, "/api/v1/agents/999/test", `{"prompt":"ping"}`)
+		assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+		e := parseEnvelope(t, w.Body.Bytes())
+		require.NotNil(t, e.Error)
+		assert.Equal(t, agentapi.ErrAgentNotFound.Error(), e.Error.Code)
+	})
+}
+
+func TestTestTraces_Endpoints(t *testing.T) {
+	t.Run("GET /:id/test-traces 返回游标分页", func(t *testing.T) {
+		svc := newFakeSvc()
+		svc.agents[1] = agentapi.AgentDetailSchema{}
+		svc.traceListResult = &agentapi.TestTraceListResult{
+			Items:      []agentapi.TestTraceSummarySchema{{ID: "10", AgentID: "1", Status: "succeeded"}},
+			Limit:      10,
+			HasMore:    true,
+			NextCursor: "abc",
+		}
+		r := newTestRouter(svc)
+
+		w := doReq(t, r, http.MethodGet, "/api/v1/agents/1/test-traces?limit=10", "")
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		e := parseEnvelope(t, w.Body.Bytes())
+		require.True(t, e.Success)
+		require.NotNil(t, e.Meta)
+		assert.Equal(t, 10, e.Meta.Limit)
+		assert.True(t, e.Meta.HasMore)
+		require.NotNil(t, e.Meta.NextCursor)
+		assert.Equal(t, "abc", *e.Meta.NextCursor)
+	})
+
+	t.Run("GET /:id/test-traces/:traceId 200 与 404", func(t *testing.T) {
+		svc := newFakeSvc()
+		svc.traceDetail = &agentapi.TestTraceDetailSchema{
+			TestTraceSummarySchema: agentapi.TestTraceSummarySchema{ID: "10", AgentID: "1", Status: "succeeded"},
+			Events:                 []agentapi.TraceEventSchema{{Seq: 1, Type: "llm_call"}},
+		}
+		r := newTestRouter(svc)
+
+		w := doReq(t, r, http.MethodGet, "/api/v1/agents/1/test-traces/10", "")
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		d := decodeData[agentapi.TestTraceDetailSchema](t, parseEnvelope(t, w.Body.Bytes()))
+		assert.Equal(t, "10", d.ID)
+		assert.Len(t, d.Events, 1)
+
+		svc.traceDetail = nil
+		w404 := doReq(t, r, http.MethodGet, "/api/v1/agents/1/test-traces/999", "")
+		assert.Equal(t, http.StatusNotFound, w404.Code, w404.Body.String())
+		e := parseEnvelope(t, w404.Body.Bytes())
+		require.NotNil(t, e.Error)
+		assert.Equal(t, agentapi.ErrTestTraceNotFound.Error(), e.Error.Code)
 	})
 }

@@ -1231,6 +1231,7 @@ HTTP 状态映射：
 | `AGENT_NOT_FOUND` | 404 | `agentapi.ErrAgentNotFound` |
 | `AGENT_DISABLED` | 503 | `agentapi.ErrAgentDisabled`（Agent 已停用，新会话被拒） |
 | `AGENT_IN_USE` | 409 | `agentapi.ErrAgentInUse`（Agent 有历史会话，删除被 FK RESTRICT 挡） |
+| `AGENT_TEST_TRACE_NOT_FOUND` | 404 | `agentapi.ErrTestTraceNotFound`（单专家试跑 Trace 不存在或不属于目标 Agent） |
 | `CONVERSATION_NOT_FOUND` | 404 | `chatapi.ErrConversationNotFound` |
 | `MODEL_CONTEXT_TOO_LONG` | 400 | `chatapi.ErrModelContextTooLong`（chat service 翻译自 llm `InvalidRequest`） |
 | `WORKFLOW_NOT_FOUND` | 404 | `workflowapi.ErrWorkflowNotFound`；`agentapi.ErrWorkflowNotFound`（agent 侧绑定写入同码哨兵，FK 23503 约束名分发翻译——agent 不依赖 workflow，FK 是其存在性的唯一校验）；spec 08 另触发于执行期被引 workflow 已删（fail-fast，带父 node 前缀） |

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
@@ -18,8 +19,13 @@ import (
 	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
 	"github.com/Karlsk/murmur/internal/platform/cache"
 	"github.com/Karlsk/murmur/internal/platform/errs"
+	"github.com/Karlsk/murmur/internal/platform/llm"
+	"github.com/Karlsk/murmur/internal/platform/logging"
 	"github.com/Karlsk/murmur/internal/platform/page"
+	"github.com/Karlsk/murmur/internal/platform/swarmtypes"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	skillsapi "github.com/Karlsk/murmur/internal/skills/api"
 )
 
 // Store 是 agent 模块的数据层接口，只操作本模块声明的表（agents / agent_tools）。
@@ -29,9 +35,11 @@ type Store interface {
 	CreateAgent(ctx context.Context, a *Agent) error
 	// GetAgentByID 按主键查（无软删——行恒可见）；未找到返回 gorm.ErrRecordNotFound。
 	GetAgentByID(ctx context.Context, id uint64) (*Agent, error)
-	// ListAgents 偏移分页（id 升序）。agents 是极小配置表，
+	// ListAgents 偏移分页（id 升序，支持可选 role 过滤）。agents 是极小配置表，
 	// 按接口规范走偏移分页（keyset 强制规则的例外表）。
-	ListAgents(ctx context.Context, p page.OffsetParams) (page.OffsetResult[Agent], error)
+	ListAgents(ctx context.Context, p page.OffsetParams, role string) (page.OffsetResult[Agent], error)
+	// ListAgentsByIDs 批量按主键查 Agent（id 升序）；空列表返回空切片零 SQL。
+	ListAgentsByIDs(ctx context.Context, ids []uint64) ([]Agent, error)
 	// UpdateAgent 全量 Save（PUT 语义，零值一并覆盖）。前置：a.ID 有效
 	// （service 先 GetAgentByID 确认存在）。
 	UpdateAgent(ctx context.Context, a *Agent) error
@@ -61,6 +69,28 @@ type Store interface {
 	// CreateKBs 批量绑定 KB（切片插入 = 单条多 VALUES INSERT）；空列表直接返回。
 	// kb_id 不存在时 FK 23503 由 service 翻译（kb 存在性的唯一校验机制）。
 	CreateKBs(ctx context.Context, agentID uint64, kbIDs []uint64) error
+	// ListSkillIDsByAgent 读某 Agent 绑定的运维技能 id 列表（skill_id 升序）。
+	ListSkillIDsByAgent(ctx context.Context, agentID uint64) ([]uint64, error)
+	// CountSkillsByAgentIDs 列表聚合用批量计数（GROUP BY 单 SQL）。
+	CountSkillsByAgentIDs(ctx context.Context, ids []uint64) (map[uint64]int64, error)
+	// DeleteSkillsByAgent 清空某 Agent 的全部技能绑定。
+	DeleteSkillsByAgent(ctx context.Context, agentID uint64) error
+	// CreateSkills 批量绑定技能；skill_id 不存在时 FK 23503 翻译为 skillsapi.ErrSkillNotFound。
+	CreateSkills(ctx context.Context, agentID uint64, skillIDs []uint64) error
+	// ListMCPServerIDsByAgent 读某 Agent 绑定的 MCP Server id 列表（mcp_server_id 升序）。
+	ListMCPServerIDsByAgent(ctx context.Context, agentID uint64) ([]uint64, error)
+	// CountMCPServersByAgentIDs 列表聚合用批量计数（GROUP BY 单 SQL）。
+	CountMCPServersByAgentIDs(ctx context.Context, ids []uint64) (map[uint64]int64, error)
+	// DeleteMCPServersByAgent 清空某 Agent 的全部 MCP Server 绑定。
+	DeleteMCPServersByAgent(ctx context.Context, agentID uint64) error
+	// CreateMCPServers 批量绑定 MCP Server；mcp_server_id 不存在时 FK 23503 翻译为 mcpapi.ErrMCPServerNotFound。
+	CreateMCPServers(ctx context.Context, agentID uint64, serverIDs []uint64) error
+	// CreateTestTrace 落盘单专家独立试跑 Trace（成功与失败均落盘）。
+	CreateTestTrace(ctx context.Context, trace *AgentTestTrace) error
+	// ListTestTracesByCursor 游标分页查单专家历史试跑摘要（排除 events 大列）。
+	ListTestTracesByCursor(ctx context.Context, agentID uint64, beforeCreatedAt time.Time, beforeID uint64, limit int) ([]AgentTestTrace, error)
+	// GetTestTrace 按 (id, agent_id) 联合查询单条 Trace 详情（含 events）。
+	GetTestTrace(ctx context.Context, agentID, traceID uint64) (*AgentTestTrace, error)
 	// WithTx 事务包装：fn 拿到共享同一 tx 句柄的 Store（仍以 Store 接口身份传入）。
 	// 事务只包必须原子化的写（agent 行 + 绑定行），事务内禁外部调用。
 	WithTx(ctx context.Context, fn func(tx Store) error) error
@@ -86,18 +116,64 @@ const pgCodeFKViolation = "23503"
 // agents 行级写语句 23503 的分发依据——见 translateAgentFK）。
 const fkAgentsWorkflow = "fk_agents_workflow"
 
+// 试跑执行器可选依赖窄接口（由组合根经 Option 注入，单测可独立 stub）。
+type (
+	skillResolver interface {
+		ResolveForAgent(ctx context.Context, skillIDs []uint64) ([]skillsapi.SkillSummarySchema, tool.Source, error)
+	}
+	llmClientFactory interface {
+		Client(key string, opts llm.UpstreamOptions) (*llm.Client, error)
+	}
+	executionWriter interface {
+		Create(ctx context.Context, e *logging.Execution) error
+	}
+)
+
+// Option 用于向 New 注入可选能力（保持既有 4 参构造调用零破坏，同时为 spec 04 预留 ToolHooks 位）。
+type Option func(*agentService)
+
+// WithSkills 注入技能渐进披露解析器（skillsapi.SkillService）。
+func WithSkills(sr skillResolver) Option {
+	return func(s *agentService) { s.skills = sr }
+}
+
+// WithLLMClients 注入受保护 LLM 客户端工厂（*llm.Manager）。
+func WithLLMClients(cf llmClientFactory) Option {
+	return func(s *agentService) { s.clients = cf }
+}
+
+// WithExecutions 注入模型运行日志写入器（*logging.ExecutionStore）。
+func WithExecutions(ew executionWriter) Option {
+	return func(s *agentService) { s.execs = ew }
+}
+
+// WithToolHooks 预留工具拦截钩子链注入位（spec 03 默认空，spec 04 注入 GuardrailHook）。
+func WithToolHooks(hooks ...tool.ToolHook) Option {
+	return func(s *agentService) { s.toolHooks = append([]tool.ToolHook(nil), hooks...) }
+}
+
 // agentService 实现 agentapi.AgentService。
 type agentService struct {
-	store  Store
-	models providerapi.ModelService // 主/备用模型存在性预检（provider 模块 api 注入）
-	tools  mcpapi.MCPClientService  // 工具绑定校验（mcp 模块 api 注入：存在 + server 启用）
-	cache  cacheManager             // 配置类 Cache-Aside（NameAgent，TTL 由 cache 包统一）
+	store     Store
+	models    providerapi.ModelService // 主/备用模型存在性预检 + 试跑期 ResolveLLMConfig
+	tools     mcpapi.MCPClientService  // 工具绑定校验 + 试跑期 ToolSourceFor 并集构造
+	cache     cacheManager             // 配置类 Cache-Aside（NameAgent，TTL 由 cache 包统一）
+	skills    skillResolver            // 可选：技能目录解析与 use_skill 工具源
+	clients   llmClientFactory         // 可选：单专家试跑 LLM Client 工厂
+	execs     executionWriter          // 可选：单专家试跑 executions 落库
+	toolHooks []tool.ToolHook          // 可选：试跑 ReAct 工具拦截钩子链（spec 04 接入）
 }
 
 // New 构造 AgentService；store / models / tools 由组合根注入（mcp service 的调用面
-// 面孔），cm 传 *cache.Cache（单测可 stub）。
-func New(store Store, models providerapi.ModelService, tools mcpapi.MCPClientService, cm cacheManager) agentapi.AgentService {
-	return &agentService{store: store, models: models, tools: tools, cache: cm}
+// 面孔），cm 传 *cache.Cache（单测可 stub），扩展依赖经 opts 按需注入。
+func New(store Store, models providerapi.ModelService, tools mcpapi.MCPClientService, cm cacheManager, opts ...Option) agentapi.AgentService {
+	s := &agentService{store: store, models: models, tools: tools, cache: cm}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 // ---- AgentService ----
@@ -142,6 +218,18 @@ func (s *agentService) Create(ctx context.Context, req agentapi.CreateAgentReq) 
 			}
 			return fmt.Errorf("bind knowledge bases: %w", err)
 		}
+		if err := tx.CreateSkills(ctx, a.ID, req.SkillIDs); err != nil {
+			if isFKViolation(err) {
+				return skillsapi.ErrSkillNotFound
+			}
+			return fmt.Errorf("bind skills: %w", err)
+		}
+		if err := tx.CreateMCPServers(ctx, a.ID, req.MCPServerIDs); err != nil {
+			if isFKViolation(err) {
+				return mcpapi.ErrMCPServerNotFound
+			}
+			return fmt.Errorf("bind mcp servers: %w", err)
+		}
 		return nil
 	})
 	if err != nil {
@@ -180,7 +268,15 @@ func (s *agentService) Get(ctx context.Context, req agentapi.GetAgentReq) (*agen
 	if err != nil {
 		return nil, fmt.Errorf("list agent knowledge bases %d: %w", req.ID, err)
 	}
-	detail := toDetailSchema(a, toolIDs, kbIDs)
+	mcpServerIDs, err := s.store.ListMCPServerIDsByAgent(ctx, req.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list agent mcp servers %d: %w", req.ID, err)
+	}
+	skillIDs, err := s.store.ListSkillIDsByAgent(ctx, req.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list agent skills %d: %w", req.ID, err)
+	}
+	detail := toDetailSchema(a, toolIDs, kbIDs, mcpServerIDs, skillIDs)
 	if err := s.cache.Set(ctx, cache.NameAgent, key, detail); err != nil {
 		slog.WarnContext(ctx, "set agent cache failed", "key", key, "err", err)
 	}
@@ -193,7 +289,7 @@ func (s *agentService) List(ctx context.Context, req agentapi.ListAgentsReq) (*a
 	if err := req.Validate(); err != nil {
 		return nil, fmt.Errorf("validate list agents: %w", err)
 	}
-	res, err := s.store.ListAgents(ctx, page.NewOffset(req.Page, req.PageSize))
+	res, err := s.store.ListAgents(ctx, page.NewOffset(req.Page, req.PageSize), req.Role)
 	if err != nil {
 		return nil, fmt.Errorf("list agents: %w", err)
 	}
@@ -235,6 +331,14 @@ func (s *agentService) withAggregates(ctx context.Context, agents []Agent, items
 	if err != nil {
 		return fmt.Errorf("count agent knowledge bases: %w", err)
 	}
+	skillCounts, err := s.store.CountSkillsByAgentIDs(ctx, agentIDs)
+	if err != nil {
+		return fmt.Errorf("count agent skills: %w", err)
+	}
+	mcpServerCounts, err := s.store.CountMCPServersByAgentIDs(ctx, agentIDs)
+	if err != nil {
+		return fmt.Errorf("count agent mcp servers: %w", err)
+	}
 	names := make(map[string]string, len(modelIDs))
 	if len(modelIDs) > 0 {
 		models, err := s.models.ListByIDs(ctx, providerapi.ListModelsByIDsReq{IDs: modelIDs})
@@ -248,6 +352,8 @@ func (s *agentService) withAggregates(ctx context.Context, agents []Agent, items
 	for i := range items {
 		items[i].ToolCount = toolCounts[agents[i].ID]
 		items[i].KBCount = kbCounts[agents[i].ID]
+		items[i].SkillCount = skillCounts[agents[i].ID]
+		items[i].MCPServerCount = mcpServerCounts[agents[i].ID]
 		items[i].ModelName = names[items[i].ModelID]
 	}
 	return nil
@@ -303,6 +409,24 @@ func (s *agentService) Update(ctx context.Context, req agentapi.UpdateAgentReq) 
 				return agentapi.ErrKnowledgeBaseNotFound
 			}
 			return fmt.Errorf("bind knowledge bases: %w", err)
+		}
+		if err := tx.DeleteSkillsByAgent(ctx, req.ID); err != nil {
+			return fmt.Errorf("unbind skills: %w", err)
+		}
+		if err := tx.CreateSkills(ctx, req.ID, req.SkillIDs); err != nil {
+			if isFKViolation(err) {
+				return skillsapi.ErrSkillNotFound
+			}
+			return fmt.Errorf("bind skills: %w", err)
+		}
+		if err := tx.DeleteMCPServersByAgent(ctx, req.ID); err != nil {
+			return fmt.Errorf("unbind mcp servers: %w", err)
+		}
+		if err := tx.CreateMCPServers(ctx, req.ID, req.MCPServerIDs); err != nil {
+			if isFKViolation(err) {
+				return mcpapi.ErrMCPServerNotFound
+			}
+			return fmt.Errorf("bind mcp servers: %w", err)
 		}
 		return nil
 	})
@@ -372,6 +496,66 @@ func (s *agentService) BindTools(ctx context.Context, req agentapi.BindToolsReq)
 	}
 	s.evict(ctx, fmt.Sprintf(cacheKeyDetail, req.ID))
 	return &agentapi.BindToolsSchema{ToolIDs: strIDs(req.ToolIDs)}, nil
+}
+
+// GetAgentCard 导出单个 Agent 的标准能力画像（swarm-phase1 spec 03 §3.3）。
+// 中心本地专家恒设 Online=true；二期 edge_device 状态由 edge 模块叠加维护。
+func (s *agentService) GetAgentCard(ctx context.Context, id uint64) (*swarmtypes.AgentCard, error) {
+	if id == 0 {
+		return nil, agentapi.ErrAgentNotFound
+	}
+	a, err := s.store.GetAgentByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, agentapi.ErrAgentNotFound
+		}
+		return nil, fmt.Errorf("get agent %d: %w", id, err)
+	}
+	card := toAgentCard(a)
+	return &card, nil
+}
+
+// ListAgentCards 批量导出标准能力画像（入参去重、单次批量查、空切片零查询返 []）。
+func (s *agentService) ListAgentCards(ctx context.Context, ids []uint64) ([]swarmtypes.AgentCard, error) {
+	if len(ids) == 0 {
+		return []swarmtypes.AgentCard{}, nil
+	}
+	uniq := make([]uint64, 0, len(ids))
+	seen := make(map[uint64]struct{}, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniq = append(uniq, id)
+	}
+	if len(uniq) == 0 {
+		return []swarmtypes.AgentCard{}, nil
+	}
+	agents, err := s.store.ListAgentsByIDs(ctx, uniq)
+	if err != nil {
+		return nil, fmt.Errorf("list agents by ids: %w", err)
+	}
+	cards := make([]swarmtypes.AgentCard, 0, len(agents))
+	for i := range agents {
+		cards = append(cards, toAgentCard(&agents[i]))
+	}
+	return cards, nil
+}
+
+func toAgentCard(a *Agent) swarmtypes.AgentCard {
+	return swarmtypes.AgentCard{
+		AgentID:     strconv.FormatUint(a.ID, 10),
+		Name:        a.Name,
+		Role:        swarmtypes.AgentRole(resolveRole(a.Role)),
+		RuntimeKind: swarmtypes.RuntimeKind(resolveRuntimeKind(a.RuntimeKind)),
+		WhenToUse:   a.WhenToUse,
+		Labels:      cloneLabels(a.Labels),
+		Online:      true,
+	}
 }
 
 // ---- 内部辅助 ----
@@ -502,21 +686,56 @@ func resolveRAGMinSimilarity(v *float64) float64 {
 	return *v
 }
 
+func resolveRole(role string) string {
+	if role == "" {
+		return agentapi.DefaultRole
+	}
+	return role
+}
+
+func resolveRuntimeKind(kind string) string {
+	if kind == "" {
+		return agentapi.DefaultRuntimeKind
+	}
+	return kind
+}
+
+func resolveMaxRounds(v *int) int {
+	if v == nil {
+		return agentapi.DefaultMaxRounds
+	}
+	return *v
+}
+
+func cloneLabels(src map[string]string) map[string]string {
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
 // toModelCreate 创建请求 → model（id / 时间戳由 DB 生成）。
 func toModelCreate(req agentapi.CreateAgentReq) *Agent {
 	return &Agent{
-		Name:             req.Name,
-		Description:      req.Description,
-		ModelID:          req.ModelID,
-		FallbackModelID:  req.FallbackModelID,
-		SystemPrompt:     req.SystemPrompt,
-		Temperature:      resolveTemperature(req.Temperature),
-		MaxOutputTokens:  req.MaxOutputTokens,
-		MaxContextTurns:  resolveMaxContextTurns(req.MaxContextTurns),
-		Enabled:          resolveEnabled(req.Enabled),
-		RAGTopK:          resolveRAGTopK(req.RAGTopK),
-		RAGMinSimilarity: resolveRAGMinSimilarity(req.RAGMinSimilarity),
-		WorkflowID:       req.WorkflowID,
+		Name:              req.Name,
+		Description:       req.Description,
+		ModelID:           req.ModelID,
+		FallbackModelID:   req.FallbackModelID,
+		SystemPrompt:      req.SystemPrompt,
+		Temperature:       resolveTemperature(req.Temperature),
+		MaxOutputTokens:   req.MaxOutputTokens,
+		MaxContextTurns:   resolveMaxContextTurns(req.MaxContextTurns),
+		Enabled:           resolveEnabled(req.Enabled),
+		RAGTopK:           resolveRAGTopK(req.RAGTopK),
+		RAGMinSimilarity:  resolveRAGMinSimilarity(req.RAGMinSimilarity),
+		WorkflowID:        req.WorkflowID,
+		Role:              resolveRole(req.Role),
+		RuntimeKind:       resolveRuntimeKind(req.RuntimeKind),
+		WhenToUse:         req.WhenToUse,
+		MaxRounds:         resolveMaxRounds(req.MaxRounds),
+		PermissionGroupID: req.PermissionGroupID,
+		Labels:            cloneLabels(req.Labels),
 	}
 }
 
@@ -535,6 +754,12 @@ func applyUpdate(a *Agent, req agentapi.UpdateAgentReq) {
 	a.RAGTopK = resolveRAGTopK(req.RAGTopK)
 	a.RAGMinSimilarity = resolveRAGMinSimilarity(req.RAGMinSimilarity)
 	a.WorkflowID = req.WorkflowID // PUT 全量语义：缺省 / null = 解绑回 nil
+	a.Role = resolveRole(req.Role)
+	a.RuntimeKind = resolveRuntimeKind(req.RuntimeKind)
+	a.WhenToUse = req.WhenToUse
+	a.MaxRounds = resolveMaxRounds(req.MaxRounds)
+	a.PermissionGroupID = req.PermissionGroupID
+	a.Labels = cloneLabels(req.Labels)
 }
 
 // toSchema model → 响应 schema（id / 外键字符串化，接口规范）。
@@ -550,6 +775,14 @@ func toSchema(a *Agent) agentapi.AgentSchema {
 		Enabled:          a.Enabled,
 		RAGTopK:          a.RAGTopK,
 		RAGMinSimilarity: a.RAGMinSimilarity,
+		Role:             resolveRole(a.Role),
+		RuntimeKind:      resolveRuntimeKind(a.RuntimeKind),
+		WhenToUse:        a.WhenToUse,
+		MaxRounds:        a.MaxRounds,
+		Labels:           cloneLabels(a.Labels),
+	}
+	if s.MaxRounds <= 0 {
+		s.MaxRounds = agentapi.DefaultMaxRounds
 	}
 	s.ID = strconv.FormatUint(a.ID, 10)
 	s.CreatedAt = a.CreatedAt
@@ -562,24 +795,23 @@ func toSchema(a *Agent) agentapi.AgentSchema {
 		wid := strconv.FormatUint(*a.WorkflowID, 10)
 		s.WorkflowID = &wid
 	}
+	if a.PermissionGroupID != nil {
+		pgid := strconv.FormatUint(*a.PermissionGroupID, 10)
+		s.PermissionGroupID = &pgid
+	}
 	return s
 }
 
-// toDetailSchema model + 绑定 id（工具 / KB）→ 详情 schema；ToolIDs / KnowledgeBaseIDs
-// 用 make 初始化（空绑定序列化成 [] 而非 null，接口规范《空值约定》）。
-func toDetailSchema(a *Agent, toolIDs, kbIDs []uint64) agentapi.AgentDetailSchema {
-	d := agentapi.AgentDetailSchema{
+// toDetailSchema model + 绑定 id（工具 / KB / Server / 技能）→ 详情 schema；
+// 所有绑定切片均用 make 初始化（空绑定序列化成 [] 而非 null，接口规范《空值约定》）。
+func toDetailSchema(a *Agent, toolIDs, kbIDs, mcpServerIDs, skillIDs []uint64) agentapi.AgentDetailSchema {
+	return agentapi.AgentDetailSchema{
 		AgentSchema:      toSchema(a),
-		ToolIDs:          make([]string, 0, len(toolIDs)),
-		KnowledgeBaseIDs: make([]string, 0, len(kbIDs)),
+		ToolIDs:          strIDs(toolIDs),
+		KnowledgeBaseIDs: strIDs(kbIDs),
+		MCPServerIDs:     strIDs(mcpServerIDs),
+		SkillIDs:         strIDs(skillIDs),
 	}
-	for _, id := range toolIDs {
-		d.ToolIDs = append(d.ToolIDs, strconv.FormatUint(id, 10))
-	}
-	for _, id := range kbIDs {
-		d.KnowledgeBaseIDs = append(d.KnowledgeBaseIDs, strconv.FormatUint(id, 10))
-	}
-	return d
 }
 
 // strIDs uint64 id 列表 → 字符串化列表（响应契约：id 一律字符串，接口规范）。

@@ -19,6 +19,7 @@ func TestConstantsPinned(t *testing.T) {
 	assert.Equal(t, "AGENT_NOT_FOUND", ErrAgentNotFound.Error())
 	assert.Equal(t, "TOOL_NOT_FOUND", ErrToolNotFound.Error())
 	assert.Equal(t, "KNOWLEDGE_BASE_NOT_FOUND", ErrKnowledgeBaseNotFound.Error())
+	assert.Equal(t, "AGENT_TEST_TRACE_NOT_FOUND", ErrTestTraceNotFound.Error())
 
 	// 温度边界与 migrations 00004 的 CHECK (temperature BETWEEN 0 AND 2) 对齐。
 	assert.Equal(t, 0.0, TemperatureMin)
@@ -30,9 +31,16 @@ func TestConstantsPinned(t *testing.T) {
 	assert.Equal(t, 100, MaxContextTurnsMax)
 	assert.Equal(t, 10, DefaultMaxContextTurns)
 
-	// 绑定上限 = 10（用户 spec 定稿 2026-09-28：防 tools 参数过长影响 LLM 效率；
-	// binding tag max=10 与本常量对齐）。
-	assert.Equal(t, 10, MaxToolBindings)
+	// 绑定上限 = 64（swarm-phase1 spec 03：放宽自 10，支持多工具专家；
+	// binding tag max=64 与本常量对齐）。
+	assert.Equal(t, 64, MaxToolBindings)
+	assert.Equal(t, 32, MaxMCPServerBindings)
+	assert.Equal(t, 32, MaxSkillBindings)
+	assert.Equal(t, 1, MaxRoundsMin)
+	assert.Equal(t, 32, MaxRoundsMax)
+	assert.Equal(t, 8, DefaultMaxRounds)
+	assert.Equal(t, "specialist", DefaultRole)
+	assert.Equal(t, "local_react", DefaultRuntimeKind)
 
 	// KB 绑定上限 = ragapi.MaxRetrieveKBs（绑超则 chat 检索必撞 kb_ids 上限，绑定期挡）。
 	assert.Equal(t, 10, MaxKBBindings)
@@ -253,5 +261,120 @@ func TestAgentDetailSchema_JSONToolIDs(t *testing.T) {
 		assert.NoError(t, json.Unmarshal(b, &m))
 		assert.Nil(t, m["tool_ids"], "nil 切片会序列化成 null——toSchema 必须用 make 初始化")
 		assert.Nil(t, m["knowledge_base_ids"], "同上——toDetailSchema 必须用 make 初始化")
+		assert.Nil(t, m["mcp_server_ids"], "同上——toDetailSchema 必须用 make 初始化")
+		assert.Nil(t, m["skill_ids"], "同上——toDetailSchema 必须用 make 初始化")
+	})
+}
+
+func TestValidateAgent_SpecialistUpgradeFields(t *testing.T) {
+	newReq := func(mutate func(*CreateAgentReq)) CreateAgentReq {
+		r := CreateAgentReq{Name: "BGP 路由专家", ModelID: 5}
+		mutate(&r)
+		return r
+	}
+
+	t.Run("全量合法新字段与64工具上限通过", func(t *testing.T) {
+		rounds := 16
+		pgID := uint64(3)
+		tools := make([]uint64, 64)
+		for i := range tools {
+			tools[i] = uint64(i + 1)
+		}
+		r := newReq(func(r *CreateAgentReq) {
+			r.Role = "coordinator"
+			r.RuntimeKind = "local_react"
+			r.WhenToUse = "负责根因拆解与专家编排"
+			r.MaxRounds = &rounds
+			r.PermissionGroupID = &pgID
+			r.ToolIDs = tools
+			r.MCPServerIDs = []uint64{1, 2}
+			r.SkillIDs = []uint64{10, 20}
+			r.Labels = map[string]string{"domain": "bgp"}
+		})
+		assert.NoError(t, r.Validate())
+	})
+	t.Run("tool_ids 超 64 个被拒", func(t *testing.T) {
+		tools := make([]uint64, 65)
+		for i := range tools {
+			tools[i] = uint64(i + 1)
+		}
+		r := newReq(func(r *CreateAgentReq) { r.ToolIDs = tools })
+		assert.ErrorContains(t, r.Validate(), "tool_ids")
+	})
+	t.Run("非法 role 被拒", func(t *testing.T) {
+		r := newReq(func(r *CreateAgentReq) { r.Role = "superadmin" })
+		assert.ErrorContains(t, r.Validate(), "role")
+	})
+	t.Run("非法 runtime_kind 被拒", func(t *testing.T) {
+		r := newReq(func(r *CreateAgentReq) { r.RuntimeKind = "docker" })
+		assert.ErrorContains(t, r.Validate(), "runtime_kind")
+	})
+	t.Run("max_rounds 越界被拒", func(t *testing.T) {
+		zero := 0
+		r0 := newReq(func(r *CreateAgentReq) { r.MaxRounds = &zero })
+		assert.ErrorContains(t, r0.Validate(), "max_rounds")
+		tooHigh := 33
+		r33 := newReq(func(r *CreateAgentReq) { r.MaxRounds = &tooHigh })
+		assert.ErrorContains(t, r33.Validate(), "max_rounds")
+	})
+	t.Run("mcp_server_ids 重复或超 32 被拒", func(t *testing.T) {
+		rDup := newReq(func(r *CreateAgentReq) { r.MCPServerIDs = []uint64{1, 1} })
+		assert.ErrorContains(t, rDup.Validate(), "mcp_server_ids")
+		over := make([]uint64, 33)
+		for i := range over {
+			over[i] = uint64(i + 1)
+		}
+		rOver := newReq(func(r *CreateAgentReq) { r.MCPServerIDs = over })
+		assert.ErrorContains(t, rOver.Validate(), "mcp_server_ids")
+	})
+	t.Run("skill_ids 重复或超 32 被拒", func(t *testing.T) {
+		rDup := newReq(func(r *CreateAgentReq) { r.SkillIDs = []uint64{2, 2} })
+		assert.ErrorContains(t, rDup.Validate(), "skill_ids")
+		over := make([]uint64, 33)
+		for i := range over {
+			over[i] = uint64(i + 1)
+		}
+		rOver := newReq(func(r *CreateAgentReq) { r.SkillIDs = over })
+		assert.ErrorContains(t, rOver.Validate(), "skill_ids")
+	})
+	t.Run("ListAgentsReq.Role 枚举校验", func(t *testing.T) {
+		assert.NoError(t, ListAgentsReq{Role: "specialist"}.Validate())
+		assert.NoError(t, ListAgentsReq{}.Validate())
+		assert.ErrorContains(t, ListAgentsReq{Role: "invalid"}.Validate(), "role")
+	})
+	t.Run("BindToolsReq 支持 64 上限且拒 65", func(t *testing.T) {
+		ok64 := make([]uint64, 64)
+		for i := range ok64 {
+			ok64[i] = uint64(i + 1)
+		}
+		assert.NoError(t, BindToolsReq{ID: 1, ToolIDs: ok64}.Validate())
+		bad65 := append(ok64, 65)
+		assert.ErrorContains(t, BindToolsReq{ID: 1, ToolIDs: bad65}.Validate(), "tool_ids")
+	})
+}
+
+func TestValidateTestRunAndTraces(t *testing.T) {
+	t.Run("TestAgentReq 校验", func(t *testing.T) {
+		assert.NoError(t, TestAgentReq{AgentID: 1, Prompt: "请检查 BGP 邻居状态"}.Validate())
+		assert.ErrorContains(t, TestAgentReq{Prompt: "hi"}.Validate(), "agent_id")
+		assert.ErrorContains(t, TestAgentReq{AgentID: 1, Prompt: "   "}.Validate(), "prompt")
+		longPrompt := make([]rune, MaxTestPromptLen+1)
+		for i := range longPrompt {
+			longPrompt[i] = 'a'
+		}
+		assert.ErrorContains(t, TestAgentReq{AgentID: 1, Prompt: string(longPrompt)}.Validate(), "prompt")
+	})
+
+	t.Run("ListTestTracesReq 校验", func(t *testing.T) {
+		assert.NoError(t, ListTestTracesReq{AgentID: 1, Limit: 20}.Validate())
+		assert.NoError(t, ListTestTracesReq{AgentID: 1}.Validate())
+		assert.ErrorContains(t, ListTestTracesReq{Limit: 20}.Validate(), "agent_id")
+		assert.ErrorContains(t, ListTestTracesReq{AgentID: 1, Limit: 101}.Validate(), "limit")
+	})
+
+	t.Run("GetTestTraceReq 校验", func(t *testing.T) {
+		assert.NoError(t, GetTestTraceReq{AgentID: 1, TraceID: 2}.Validate())
+		assert.ErrorContains(t, GetTestTraceReq{TraceID: 2}.Validate(), "agent_id")
+		assert.ErrorContains(t, GetTestTraceReq{AgentID: 1}.Validate(), "trace_id")
 	})
 }

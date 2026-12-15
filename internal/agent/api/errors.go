@@ -35,4 +35,7 @@ var (
 	//（不存在）。仅跨模块消费方（chat 建会话 / 发消息）产生与判断；
 	// agent 模块自身无对应端点（enabled 是可设置字段，不是错误）。
 	ErrAgentDisabled = errors.New("AGENT_DISABLED")
+
+	// ErrTestTraceNotFound 单专家试跑 Trace 不存在或不属于目标 Agent（404）。
+	ErrTestTraceNotFound = errors.New("AGENT_TEST_TRACE_NOT_FOUND")
 )

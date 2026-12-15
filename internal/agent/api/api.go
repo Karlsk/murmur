@@ -3,7 +3,11 @@
 // 由组合根注入 handler 与上游模块（chat / workflow）。
 package api
 
-import "context"
+import (
+	"context"
+
+	"github.com/Karlsk/murmur/internal/platform/swarmtypes"
+)
 
 // AgentService 是 agent 模块对外的唯一接口。方法签名固定
 // (ctx context.Context, req XxxReq) (*XxxSchema, error)。
@@ -35,4 +39,25 @@ type AgentService interface {
 	// 错误：ErrAgentNotFound、ErrToolNotFound（工具不存在）；
 	// server 停用为校验错误（400 VALIDATION_FAILED，非哨兵）。
 	BindTools(ctx context.Context, req BindToolsReq) (*BindToolsSchema, error)
+
+	// TestRun 单专家隔离试跑（POST /agents/{id}/test）：装配主模型、MCP Server/Tool 并集
+	// 与启用技能渐进披露，经升级版 reactloop 执行，严禁写 conversations/messages，
+	// 仅落盘 executions 与 agent_test_traces。
+	// 错误：ErrAgentNotFound、providerapi.ErrModelNotFound。
+	TestRun(ctx context.Context, req TestAgentReq) (*TestAgentResult, error)
+
+	// ListTestTraces 单专家试跑历史列表（游标分页、按 created_at DESC, id DESC，不含 events）。
+	// 错误：ErrAgentNotFound、errs.ErrValidationFailed（非法 cursor）。
+	ListTestTraces(ctx context.Context, req ListTestTracesReq) (*TestTraceListResult, error)
+
+	// GetTestTrace 单专家试跑详情（含完整 events 时间线，校验 agent_id 归属防越权）。
+	// 错误：ErrTestTraceNotFound。
+	GetTestTrace(ctx context.Context, req GetTestTraceReq) (*TestTraceDetailSchema, error)
+
+	// GetAgentCard 导出单个 Agent 的标准能力画像（供 internal/swarm 与二期 edge 消费）。
+	// 错误：ErrAgentNotFound。
+	GetAgentCard(ctx context.Context, id uint64) (*swarmtypes.AgentCard, error)
+
+	// ListAgentCards 批量导出多个 Agent 的标准能力画像（单 SQL 批量查、入参去重、空入参返空切片）。
+	ListAgentCards(ctx context.Context, ids []uint64) ([]swarmtypes.AgentCard, error)
 }

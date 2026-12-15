@@ -10,8 +10,10 @@ import (
 	"github.com/gin-gonic/gin"
 
 	agentapi "github.com/Karlsk/murmur/internal/agent/api"
+	mcpapi "github.com/Karlsk/murmur/internal/mcp/api"
 	"github.com/Karlsk/murmur/internal/platform/respond"
 	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	skillsapi "github.com/Karlsk/murmur/internal/skills/api"
 )
 
 // Handler 持本模块 api 接口（组合根注入 service 实现）。
@@ -24,7 +26,7 @@ func New(agents agentapi.AgentService) *Handler {
 	return &Handler{agents: agents}
 }
 
-// RegisterRoutes 挂 agents 一组 6 条路由（REST 资源路径，接口规范）。
+// RegisterRoutes 挂 agents 一组 9 条路由（含单专家隔离试跑与 Trace 查询）。
 func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/agents")
 	g.POST("", h.create)
@@ -33,6 +35,9 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	g.PUT("/:id", h.update)
 	g.PUT("/:id/mcp-tools", h.bindTools)
 	g.DELETE("/:id", h.delete)
+	g.POST("/:id/test", h.testRun)
+	g.GET("/:id/test-traces", h.listTestTraces)
+	g.GET("/:id/test-traces/:traceId", h.getTestTrace)
 }
 
 // create 创建 Agent（含 body 内嵌的 tool_ids，事务内一并落库）。
@@ -131,6 +136,60 @@ func (h *Handler) bindTools(c *gin.Context) {
 	respond.OK(c, s)
 }
 
+// testRun 单专家隔离试跑（POST /agents/:id/test）：两段绑定先路径 :id 再 body；
+// 动作端点：执行期模型/工具异常在 TestAgentResult.Status="failed" 返回 200，
+// 配置缺失（Agent/Model 不存在）返回 404。
+func (h *Handler) testRun(c *gin.Context) {
+	var idReq agentapi.GetAgentReq
+	if !respond.BindUri(c, &idReq) {
+		return
+	}
+	var req agentapi.TestAgentReq
+	req.AgentID = idReq.ID
+	if !respond.BindJSON(c, &req) {
+		return
+	}
+	res, err := h.agents.TestRun(c.Request.Context(), req)
+	if err != nil {
+		failAgent(c, err)
+		return
+	}
+	respond.OK(c, res)
+}
+
+// listTestTraces 单专家试跑历史游标分页列表（GET /agents/:id/test-traces，不含 events 大列）。
+func (h *Handler) listTestTraces(c *gin.Context) {
+	var idReq agentapi.GetAgentReq
+	if !respond.BindUri(c, &idReq) {
+		return
+	}
+	var req agentapi.ListTestTracesReq
+	req.AgentID = idReq.ID
+	if !respond.BindQuery(c, &req) {
+		return
+	}
+	res, err := h.agents.ListTestTraces(c.Request.Context(), req)
+	if err != nil {
+		failAgent(c, err)
+		return
+	}
+	respond.OKWithCursor(c, res.Items, res.Limit, res.HasMore, res.NextCursor)
+}
+
+// getTestTrace 单专家试跑 Trace 详情（GET /agents/:id/test-traces/:traceId，含完整 events）。
+func (h *Handler) getTestTrace(c *gin.Context) {
+	var req agentapi.GetTestTraceReq
+	if !respond.BindUri(c, &req) {
+		return
+	}
+	res, err := h.agents.GetTestTrace(c.Request.Context(), req)
+	if err != nil {
+		failAgent(c, err)
+		return
+	}
+	respond.OK(c, res)
+}
+
 // failAgent 映射 agent 侧业务哨兵。agent 操作也可能翻出 provider 哨兵
 // （create / update 撞不存在的 model）——service 透传 providerapi.ErrModelNotFound，
 // 此处一并映射。import providerapi 只用其哨兵做 errors.Is（agent → provider 是
@@ -148,6 +207,12 @@ func failAgent(c *gin.Context, err error) {
 		respond.Fail(c, http.StatusNotFound, agentapi.ErrKnowledgeBaseNotFound.Error(), "绑定的知识库不存在")
 	case errors.Is(err, agentapi.ErrWorkflowNotFound):
 		respond.Fail(c, http.StatusNotFound, agentapi.ErrWorkflowNotFound.Error(), "绑定的工作流不存在")
+	case errors.Is(err, skillsapi.ErrSkillNotFound):
+		respond.Fail(c, http.StatusNotFound, skillsapi.ErrSkillNotFound.Error(), "绑定的技能不存在")
+	case errors.Is(err, mcpapi.ErrMCPServerNotFound):
+		respond.Fail(c, http.StatusNotFound, mcpapi.ErrMCPServerNotFound.Error(), "绑定的 MCP Server 不存在")
+	case errors.Is(err, agentapi.ErrTestTraceNotFound):
+		respond.Fail(c, http.StatusNotFound, agentapi.ErrTestTraceNotFound.Error(), "试跑 Trace 不存在")
 	case errors.Is(err, providerapi.ErrModelNotFound):
 		respond.Fail(c, http.StatusNotFound, providerapi.ErrModelNotFound.Error(), "模型不存在")
 	default:

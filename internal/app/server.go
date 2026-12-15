@@ -138,13 +138,21 @@ func Run(cfg *config.Config) error {
 	skillsStore := skillsstore.New(gormDB)
 	skillsSvc := skillssvc.New(skillsStore)
 
-	// agent：依赖 provider 的 ModelService（主/备用模型存在性预检）+ mcp 的
-	// MCPClientService（工具绑定预检：存在 + server 启用，api 接口注入）。
+	// executions 表写入（每次 LLM 调用一行；供 agent 单专家试跑 / workflow / chat 共用）。
+	execStore := logging.NewExecutionStore(gormDB)
+
+	// agent：依赖 provider 的 ModelService（主/备用模型预检 + 试跑期 ResolveLLMConfig）+
+	// mcp 的 MCPClientService（工具绑定预检 + 试跑期 ToolSourceFor）+ skills 的 SkillService
+	//（渐进披露 use_skill 与目录索引）+ llmManager / execStore（单专家独立试跑）。
 	// cache 用独立实例（NameAgent 命名空间隔离）；失效矩阵只有 detail:{id} 一条边——
 	// 列表是低频管理页查询，不进缓存（agent/service/service.go cacheKeyDetail 注释）。
 	agentStore := agentstore.New(gormDB)
 	agentCache := cache.New(rdb, cache.DefaultConfig()) // agent-cache：TTL 30min + 写时删 key
-	agentSvc := agentsvc.New(agentStore, modelSvc, mcpClientSvc, agentCache)
+	agentSvc := agentsvc.New(agentStore, modelSvc, mcpClientSvc, agentCache,
+		agentsvc.WithSkills(skillsSvc),
+		agentsvc.WithLLMClients(llmManager),
+		agentsvc.WithExecutions(execStore),
+	)
 
 	// rag：知识库 + 入库管线 + 检索（spec 08 装配，依赖仅 provider + platform）。
 	// 建库/管线用 provider 的 ModelService（嵌入模型预检 + ResolveLLMConfig）；
@@ -174,7 +182,6 @@ func Run(cfg *config.Config) error {
 	// platform/llm 非流式调用并自记 executions，O2）+ mcpClientSvc（tool 节点按 ToolID
 	// 解析 tool.Source，spec 016——窄接口注入，零重排：mcp 已在 workflow 前构建）
 	// + WORKFLOW_API_BLOCK_PRIVATE（O6）。
-	execStore := logging.NewExecutionStore(gormDB) // executions 表写入（每次 LLM 调用一行）
 	workflowStore := workflowstore.New(gormDB)
 	workflowSvc := workflowsvc.New(workflowStore, modelSvc, ragSvc, ragCache,
 		llmManager, execStore, ragSvc, mcpClientSvc, cfg.Workflow.APIBlockPrivate)
@@ -218,7 +225,7 @@ func Run(cfg *config.Config) error {
 	providerhandler.New(providerSvc, modelSvc).RegisterRoutes(v1)          // provider：providers + models 双组 12 端点
 	mcphandler.New(mcpServerSvc).RegisterRoutes(v1)                        // mcp：mcp-servers 一组 7 端点（含 agent 侧 mcp-tools 绑定在 agenthandler）
 	skillshandler.New(skillsSvc).RegisterRoutes(v1)                        // skills：skills 一组 5 端点（SKILL.md 资产与渐进披露）
-	agenthandler.New(agentSvc).RegisterRoutes(v1)                          // agent：agents 一组 6 端点（含 PUT /:id/mcp-tools）
+	agenthandler.New(agentSvc).RegisterRoutes(v1)                          // agent：agents 一组 9 端点（含 PUT /:id/mcp-tools 与单专家试跑/Trace）
 	raghandler.New(ragSvc, int(cfg.Rag.MaxUploadBytes)).RegisterRoutes(v1) // rag：KB + documents 两组 11 端点
 	workflowhandler.New(workflowSvc).RegisterRoutes(v1)                    // workflow：workflows 一组 7 端点
 	chathandler.New(chatSvc).RegisterRoutes(v1)                            // chat：conversations + messages 5 端点

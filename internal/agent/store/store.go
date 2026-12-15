@@ -4,16 +4,23 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"gorm.io/gorm"
 
+	agentapi "github.com/Karlsk/murmur/internal/agent/api"
 	agentsvc "github.com/Karlsk/murmur/internal/agent/service"
 	"github.com/Karlsk/murmur/internal/platform/page"
 )
 
 // selectAgent 显式列清单（禁 SELECT *）：agents 无大文本列，此处主要为对齐全仓规范
 // 与防加列耦合。
-const selectAgent = "id, name, description, model_id, fallback_model_id, system_prompt, temperature, max_output_tokens, max_context_turns, enabled, rag_top_k, rag_min_similarity, workflow_id, created_at, updated_at"
+const (
+	selectAgent = "id, name, description, model_id, fallback_model_id, system_prompt, temperature, max_output_tokens, max_context_turns, enabled, rag_top_k, rag_min_similarity, workflow_id, role, runtime_kind, when_to_use, max_rounds, permission_group_id, labels, created_at, updated_at"
+	// selectTestTraceSummary 列表查询显式排除大列 events（JSONB 时间线仅在详情接口读取）。
+	selectTestTraceSummary = "id, agent_id, agent_name, status, prompt, model_name, rounds, duration_ms, output, error_msg, created_by, created_at"
+	selectTestTraceDetail  = selectTestTraceSummary + ", events"
+)
 
 // Store 实现 agentsvc.Store。
 type Store struct{ db *gorm.DB }
@@ -27,7 +34,11 @@ var _ agentsvc.Store = (*Store)(nil)
 // ---- agent ----
 
 // CreateAgent 插入 Agent（id / created_at / updated_at 由 DB 生成并经 RETURNING 回填）。
+// Labels 为 nil 时归一为空 map（防 GORM serializer 写 JSON null 绕过列 DEFAULT '{}'）。
 func (s *Store) CreateAgent(ctx context.Context, a *agentsvc.Agent) error {
+	if a.Labels == nil {
+		a.Labels = map[string]string{}
+	}
 	return s.db.WithContext(ctx).Create(a).Error
 }
 
@@ -42,14 +53,18 @@ func (s *Store) GetAgentByID(ctx context.Context, id uint64) (*agentsvc.Agent, e
 	return &a, nil
 }
 
-// ListAgents 偏移分页（id 升序）：先 Count 再取当页。
-func (s *Store) ListAgents(ctx context.Context, p page.OffsetParams) (page.OffsetResult[agentsvc.Agent], error) {
+// ListAgents 偏移分页（id 升序，支持可选 role 过滤）：先 Count 再取当页。
+func (s *Store) ListAgents(ctx context.Context, p page.OffsetParams, role string) (page.OffsetResult[agentsvc.Agent], error) {
 	var (
 		items []agentsvc.Agent
 		total int64
 	)
 	base := func() *gorm.DB {
-		return s.db.WithContext(ctx).Model(&agentsvc.Agent{})
+		q := s.db.WithContext(ctx).Model(&agentsvc.Agent{})
+		if role != "" {
+			q = q.Where("role = ?", role)
+		}
+		return q
 	}
 	if err := base().Count(&total).Error; err != nil {
 		return page.OffsetResult[agentsvc.Agent]{}, err
@@ -63,9 +78,29 @@ func (s *Store) ListAgents(ctx context.Context, p page.OffsetParams) (page.Offse
 	return page.NewOffsetResult(items, p, total), nil
 }
 
+// ListAgentsByIDs 批量按主键查 Agent（id 升序）；空列表零 SQL。
+func (s *Store) ListAgentsByIDs(ctx context.Context, ids []uint64) ([]agentsvc.Agent, error) {
+	if len(ids) == 0 {
+		return []agentsvc.Agent{}, nil
+	}
+	var items []agentsvc.Agent
+	err := s.db.WithContext(ctx).
+		Select(selectAgent).
+		Where("id IN ?", ids).
+		Order("id").
+		Find(&items).Error
+	if err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 // UpdateAgent 全量 Save（PUT 语义，零值一并覆盖）；updated_at 由 autoUpdateTime 维护。
 // 前置：a.ID 必须有效（service 层先 GetAgentByID 取得）。
 func (s *Store) UpdateAgent(ctx context.Context, a *agentsvc.Agent) error {
+	if a.Labels == nil {
+		a.Labels = map[string]string{}
+	}
 	return s.db.WithContext(ctx).Save(a).Error
 }
 
@@ -209,6 +244,163 @@ func (s *Store) CreateKBs(ctx context.Context, agentID uint64, kbIDs []uint64) e
 		rows = append(rows, agentsvc.AgentKnowledgeBase{AgentID: agentID, KnowledgeBaseID: kid})
 	}
 	return s.db.WithContext(ctx).Create(&rows).Error
+}
+
+// ---- agent_skills（运维技能绑定，00024） ----
+
+// ListSkillIDsByAgent 读绑定技能 id 列表（skill_id 升序，顺序稳定）。
+func (s *Store) ListSkillIDsByAgent(ctx context.Context, agentID uint64) ([]uint64, error) {
+	var ids []uint64
+	err := s.db.WithContext(ctx).
+		Model(&agentsvc.AgentSkill{}).
+		Where("agent_id = ?", agentID).
+		Order("skill_id").
+		Pluck("skill_id", &ids).Error
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// CountSkillsByAgentIDs 列表聚合用批量计数（GROUP BY 单 SQL，防 N+1）。
+func (s *Store) CountSkillsByAgentIDs(ctx context.Context, ids []uint64) (map[uint64]int64, error) {
+	counts := make(map[uint64]int64, len(ids))
+	if len(ids) == 0 {
+		return counts, nil
+	}
+	var rows []struct {
+		AgentID uint64
+		Cnt     int64
+	}
+	err := s.db.WithContext(ctx).
+		Model(&agentsvc.AgentSkill{}).
+		Select("agent_id, COUNT(*) AS cnt").
+		Where("agent_id IN ?", ids).
+		Group("agent_id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		counts[r.AgentID] = r.Cnt
+	}
+	return counts, nil
+}
+
+// DeleteSkillsByAgent 清空某 Agent 的全部技能绑定（硬删，带 WHERE）。
+func (s *Store) DeleteSkillsByAgent(ctx context.Context, agentID uint64) error {
+	return s.db.WithContext(ctx).
+		Where("agent_id = ?", agentID).
+		Delete(&agentsvc.AgentSkill{}).Error
+}
+
+// CreateSkills 批量绑定技能；空列表直接返回。skill_id 不存在时 FK 23503 由 service 翻译。
+func (s *Store) CreateSkills(ctx context.Context, agentID uint64, skillIDs []uint64) error {
+	if len(skillIDs) == 0 {
+		return nil
+	}
+	rows := make([]agentsvc.AgentSkill, 0, len(skillIDs))
+	for _, sid := range skillIDs {
+		rows = append(rows, agentsvc.AgentSkill{AgentID: agentID, SkillID: sid})
+	}
+	return s.db.WithContext(ctx).Create(&rows).Error
+}
+
+// ---- agent_mcp_servers（MCP Server 整服绑定，00024） ----
+
+// ListMCPServerIDsByAgent 读绑定 MCP Server id 列表（mcp_server_id 升序）。
+func (s *Store) ListMCPServerIDsByAgent(ctx context.Context, agentID uint64) ([]uint64, error) {
+	var ids []uint64
+	err := s.db.WithContext(ctx).
+		Model(&agentsvc.AgentMCPServer{}).
+		Where("agent_id = ?", agentID).
+		Order("mcp_server_id").
+		Pluck("mcp_server_id", &ids).Error
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// CountMCPServersByAgentIDs 列表聚合用批量计数（GROUP BY 单 SQL，防 N+1）。
+func (s *Store) CountMCPServersByAgentIDs(ctx context.Context, ids []uint64) (map[uint64]int64, error) {
+	counts := make(map[uint64]int64, len(ids))
+	if len(ids) == 0 {
+		return counts, nil
+	}
+	var rows []struct {
+		AgentID uint64
+		Cnt     int64
+	}
+	err := s.db.WithContext(ctx).
+		Model(&agentsvc.AgentMCPServer{}).
+		Select("agent_id, COUNT(*) AS cnt").
+		Where("agent_id IN ?", ids).
+		Group("agent_id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		counts[r.AgentID] = r.Cnt
+	}
+	return counts, nil
+}
+
+// DeleteMCPServersByAgent 清空某 Agent 的全部 MCP Server 绑定（硬删，带 WHERE）。
+func (s *Store) DeleteMCPServersByAgent(ctx context.Context, agentID uint64) error {
+	return s.db.WithContext(ctx).
+		Where("agent_id = ?", agentID).
+		Delete(&agentsvc.AgentMCPServer{}).Error
+}
+
+// CreateMCPServers 批量绑定 MCP Server；空列表直接返回。mcp_server_id 不存在时 FK 23503 由 service 翻译。
+func (s *Store) CreateMCPServers(ctx context.Context, agentID uint64, serverIDs []uint64) error {
+	if len(serverIDs) == 0 {
+		return nil
+	}
+	rows := make([]agentsvc.AgentMCPServer, 0, len(serverIDs))
+	for _, sid := range serverIDs {
+		rows = append(rows, agentsvc.AgentMCPServer{AgentID: agentID, MCPServerID: sid})
+	}
+	return s.db.WithContext(ctx).Create(&rows).Error
+}
+
+// ---- agent_test_traces（单专家独立试跑 Trace，00024） ----
+
+// CreateTestTrace 落盘单专家试跑 Trace；Events 为 nil 时归一为空切片（防 JSON null）。
+func (s *Store) CreateTestTrace(ctx context.Context, trace *agentsvc.AgentTestTrace) error {
+	if trace.Events == nil {
+		trace.Events = make([]agentapi.TraceEventSchema, 0)
+	}
+	return s.db.WithContext(ctx).Create(trace).Error
+}
+
+// ListTestTracesByCursor 游标分页查询某 Agent 的历史试跑摘要（排除 events 大列，禁 OFFSET）：
+// WHERE agent_id = $1 [AND (created_at, id) < ($2, $3)] ORDER BY created_at DESC, id DESC LIMIT $n。
+func (s *Store) ListTestTracesByCursor(ctx context.Context, agentID uint64, beforeCreatedAt time.Time, beforeID uint64, limit int) ([]agentsvc.AgentTestTrace, error) {
+	q := s.db.WithContext(ctx).
+		Select(selectTestTraceSummary).
+		Where("agent_id = ?", agentID)
+	if !beforeCreatedAt.IsZero() {
+		q = q.Where("(created_at, id) < (?, ?)", beforeCreatedAt, beforeID)
+	}
+	var items []agentsvc.AgentTestTrace
+	err := q.Order("created_at DESC, id DESC").Limit(limit).Find(&items).Error
+	return items, err
+}
+
+// GetTestTrace 按 (id, agent_id) 联合条件查单条试跑详情（含 events），防跨 Agent IDOR。
+func (s *Store) GetTestTrace(ctx context.Context, agentID, traceID uint64) (*agentsvc.AgentTestTrace, error) {
+	var t agentsvc.AgentTestTrace
+	err := s.db.WithContext(ctx).
+		Select(selectTestTraceDetail).
+		Where("id = ? AND agent_id = ?", traceID, agentID).
+		First(&t).Error
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
 }
 
 // WithTx 事务包装：fn 拿到包装了 tx 句柄的 Store（仍以 service.Store 接口身份传入）。

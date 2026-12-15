@@ -35,12 +35,23 @@ func newMockDB(t *testing.T) (*gorm.DB, sqlmock.Sqlmock) {
 }
 
 // 列清单（与 store.go 的 selectAgent 一致，供 NewRows 用）。
-var agentCols = []string{"id", "name", "description", "model_id", "fallback_model_id", "system_prompt", "temperature", "max_output_tokens", "max_context_turns", "enabled", "rag_top_k", "rag_min_similarity", "workflow_id", "created_at", "updated_at"}
+var agentCols = []string{
+	"id", "name", "description", "model_id", "fallback_model_id", "system_prompt",
+	"temperature", "max_output_tokens", "max_context_turns", "enabled",
+	"rag_top_k", "rag_min_similarity", "workflow_id",
+	"role", "runtime_kind", "when_to_use", "max_rounds", "permission_group_id", "labels",
+	"created_at", "updated_at",
+}
 
 // avals 展开为 agents 一行（列序 = agentCols）；基础列填典型值，变体由参数带入。
-// max_context_turns=10 / enabled=true / rag 3、0.75 固定（store 层无缺省逻辑，值原样扫描）。
+// max_context_turns=10 / enabled=true / rag 3、0.75 / role=specialist / runtime_kind=local_react / max_rounds=8。
 func avals(id, modelID uint64, fallback, maxTok *int64, wf *uint64, now time.Time) []driver.Value {
-	return []driver.Value{id, "客服助手", "回答售后问题", modelID, fallback, "你是售后客服", 0.7, maxTok, 10, true, 3, 0.75, wf, now, now}
+	return []driver.Value{
+		id, "客服助手", "回答售后问题", modelID, fallback, "你是售后客服",
+		0.7, maxTok, 10, true, 3, 0.75, wf,
+		"specialist", "local_react", "售后咨询", 8, nil, `{"domain":"support"}`,
+		now, now,
+	}
 }
 
 // agentRows 单行 agents 结果集。
@@ -48,11 +59,17 @@ func agentRows(vals []driver.Value) *sqlmock.Rows {
 	return sqlmock.NewRows(agentCols).AddRow(vals...)
 }
 
-const getAgentByIDSQL = `SELECT id, name, description, model_id, fallback_model_id, system_prompt, temperature, max_output_tokens, max_context_turns, enabled, rag_top_k, rag_min_similarity, workflow_id, created_at, updated_at FROM "agents" WHERE "agents"."id" = $1 ORDER BY "agents"."id" LIMIT $2`
+const getAgentByIDSQL = `SELECT id, name, description, model_id, fallback_model_id, system_prompt, temperature, max_output_tokens, max_context_turns, enabled, rag_top_k, rag_min_similarity, workflow_id, role, runtime_kind, when_to_use, max_rounds, permission_group_id, labels, created_at, updated_at FROM "agents" WHERE "agents"."id" = $1 ORDER BY "agents"."id" LIMIT $2`
 
 const listAgentsCountSQL = `SELECT count(*) FROM "agents"`
 
-const listAgentsPageSQL = `SELECT id, name, description, model_id, fallback_model_id, system_prompt, temperature, max_output_tokens, max_context_turns, enabled, rag_top_k, rag_min_similarity, workflow_id, created_at, updated_at FROM "agents" ORDER BY id LIMIT $1`
+const listAgentsRoleCountSQL = `SELECT count(*) FROM "agents" WHERE role = $1`
+
+const listAgentsPageSQL = `SELECT id, name, description, model_id, fallback_model_id, system_prompt, temperature, max_output_tokens, max_context_turns, enabled, rag_top_k, rag_min_similarity, workflow_id, role, runtime_kind, when_to_use, max_rounds, permission_group_id, labels, created_at, updated_at FROM "agents" ORDER BY id LIMIT $1`
+
+const listAgentsRolePageSQL = `SELECT id, name, description, model_id, fallback_model_id, system_prompt, temperature, max_output_tokens, max_context_turns, enabled, rag_top_k, rag_min_similarity, workflow_id, role, runtime_kind, when_to_use, max_rounds, permission_group_id, labels, created_at, updated_at FROM "agents" WHERE role = $1 ORDER BY id LIMIT $2`
+
+const listAgentsByIDsSQL = `SELECT id, name, description, model_id, fallback_model_id, system_prompt, temperature, max_output_tokens, max_context_turns, enabled, rag_top_k, rag_min_similarity, workflow_id, role, runtime_kind, when_to_use, max_rounds, permission_group_id, labels, created_at, updated_at FROM "agents" WHERE id IN ($1,$2) ORDER BY id`
 
 const deleteAgentSQL = `DELETE FROM "agents" WHERE "agents"."id" = $1`
 
@@ -65,6 +82,18 @@ const listKBIDsSQL = `SELECT "knowledge_base_id" FROM "agent_knowledge_bases" WH
 const deleteKBsSQL = `DELETE FROM "agent_knowledge_bases" WHERE agent_id = $1`
 
 const countKBsSQL = `SELECT agent_id, COUNT(*) AS cnt FROM "agent_knowledge_bases" WHERE agent_id IN ($1,$2) GROUP BY "agent_id"`
+
+const listSkillIDsSQL = `SELECT "skill_id" FROM "agent_skills" WHERE agent_id = $1 ORDER BY skill_id`
+
+const deleteSkillsSQL = `DELETE FROM "agent_skills" WHERE agent_id = $1`
+
+const countSkillsSQL = `SELECT agent_id, COUNT(*) AS cnt FROM "agent_skills" WHERE agent_id IN ($1,$2) GROUP BY "agent_id"`
+
+const listMCPServerIDsSQL = `SELECT "mcp_server_id" FROM "agent_mcp_servers" WHERE agent_id = $1 ORDER BY mcp_server_id`
+
+const deleteMCPServersSQL = `DELETE FROM "agent_mcp_servers" WHERE agent_id = $1`
+
+const countMCPServersSQL = `SELECT agent_id, COUNT(*) AS cnt FROM "agent_mcp_servers" WHERE agent_id IN ($1,$2) GROUP BY "agent_id"`
 
 // ---- agent ----
 
@@ -162,13 +191,61 @@ func TestListAgents(t *testing.T) {
 			AddRow(avals(1, 5, nil, nil, nil, now)...).
 			AddRow(avals(2, 6, nil, nil, nil, now)...))
 
-	res, err := s.ListAgents(context.Background(), page.NewOffset(1, 20))
+	res, err := s.ListAgents(context.Background(), page.NewOffset(1, 20), "")
 	assert.NoError(t, err)
 	assert.Len(t, res.Items, 2)
 	assert.Equal(t, int64(2), res.Total)
 	assert.Equal(t, "客服助手", res.Items[0].Name) // id 升序
 	assert.Equal(t, 3, res.Items[0].RAGTopK)
 	assert.Equal(t, 0.75, res.Items[0].RAGMinSimilarity)
+	assert.Equal(t, "specialist", res.Items[0].Role)
+	assert.Equal(t, "local_react", res.Items[0].RuntimeKind)
+	assert.Equal(t, 8, res.Items[0].MaxRounds)
+	assert.Equal(t, map[string]string{"domain": "support"}, res.Items[0].Labels)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestListAgentsWithRole(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	now := time.Now()
+	mock.ExpectQuery(regexp.QuoteMeta(listAgentsRoleCountSQL)).
+		WithArgs("specialist").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery(regexp.QuoteMeta(listAgentsRolePageSQL)).
+		WithArgs("specialist", 20).
+		WillReturnRows(sqlmock.NewRows(agentCols).
+			AddRow(avals(1, 5, nil, nil, nil, now)...))
+
+	res, err := s.ListAgents(context.Background(), page.NewOffset(1, 20), "specialist")
+	assert.NoError(t, err)
+	assert.Len(t, res.Items, 1)
+	assert.Equal(t, int64(1), res.Total)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestListAgentsByIDs(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	now := time.Now()
+	mock.ExpectQuery(regexp.QuoteMeta(listAgentsByIDsSQL)).
+		WithArgs(uint64(1), uint64(2)).
+		WillReturnRows(sqlmock.NewRows(agentCols).
+			AddRow(avals(1, 5, nil, nil, nil, now)...).
+			AddRow(avals(2, 6, nil, nil, nil, now)...))
+
+	items, err := s.ListAgentsByIDs(context.Background(), []uint64{1, 2})
+	assert.NoError(t, err)
+	assert.Len(t, items, 2)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestListAgentsByIDsEmpty(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	items, err := s.ListAgentsByIDs(context.Background(), nil)
+	assert.NoError(t, err)
+	assert.Empty(t, items)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -178,7 +255,7 @@ func TestListAgentsCountError(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(listAgentsCountSQL)).
 		WillReturnError(errors.New("count failed"))
 
-	_, err := s.ListAgents(context.Background(), page.NewOffset(1, 20))
+	_, err := s.ListAgents(context.Background(), page.NewOffset(1, 20), "")
 	assert.Error(t, err)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
@@ -354,6 +431,237 @@ func TestCreateKBsEmpty(t *testing.T) {
 
 	err := s.CreateKBs(context.Background(), 1, nil)
 	assert.NoError(t, err) // 空列表零 SQL
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// ---- agent_skills（技能绑定，00024） ----
+
+func TestListSkillIDsByAgent(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	mock.ExpectQuery(regexp.QuoteMeta(listSkillIDsSQL)).
+		WithArgs(uint64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"skill_id"}).AddRow(10).AddRow(20))
+
+	ids, err := s.ListSkillIDsByAgent(context.Background(), 1)
+	assert.NoError(t, err)
+	assert.Equal(t, []uint64{10, 20}, ids)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCountSkillsByAgentIDs(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	mock.ExpectQuery(regexp.QuoteMeta(countSkillsSQL)).
+		WithArgs(uint64(1), uint64(2)).
+		WillReturnRows(sqlmock.NewRows([]string{"agent_id", "cnt"}).AddRow(1, 3))
+
+	counts, err := s.CountSkillsByAgentIDs(context.Background(), []uint64{1, 2})
+	assert.NoError(t, err)
+	assert.Equal(t, map[uint64]int64{1: 3}, counts)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCountSkillsByAgentIDsEmpty(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	counts, err := s.CountSkillsByAgentIDs(context.Background(), nil)
+	assert.NoError(t, err)
+	assert.Empty(t, counts)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestDeleteSkillsByAgent(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(deleteSkillsSQL)).
+		WithArgs(uint64(1)).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectCommit()
+
+	assert.NoError(t, s.DeleteSkillsByAgent(context.Background(), 1))
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCreateSkills(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	now := time.Now()
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO "agent_skills"`)).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(now).AddRow(now))
+	mock.ExpectCommit()
+
+	assert.NoError(t, s.CreateSkills(context.Background(), 1, []uint64{10, 20}))
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCreateSkillsEmpty(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	assert.NoError(t, s.CreateSkills(context.Background(), 1, nil))
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// ---- agent_mcp_servers（MCP Server 整服绑定，00024） ----
+
+func TestListMCPServerIDsByAgent(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	mock.ExpectQuery(regexp.QuoteMeta(listMCPServerIDsSQL)).
+		WithArgs(uint64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"mcp_server_id"}).AddRow(3).AddRow(4))
+
+	ids, err := s.ListMCPServerIDsByAgent(context.Background(), 1)
+	assert.NoError(t, err)
+	assert.Equal(t, []uint64{3, 4}, ids)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCountMCPServersByAgentIDs(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	mock.ExpectQuery(regexp.QuoteMeta(countMCPServersSQL)).
+		WithArgs(uint64(1), uint64(2)).
+		WillReturnRows(sqlmock.NewRows([]string{"agent_id", "cnt"}).AddRow(2, 1))
+
+	counts, err := s.CountMCPServersByAgentIDs(context.Background(), []uint64{1, 2})
+	assert.NoError(t, err)
+	assert.Equal(t, map[uint64]int64{2: 1}, counts)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCountMCPServersByAgentIDsEmpty(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	counts, err := s.CountMCPServersByAgentIDs(context.Background(), nil)
+	assert.NoError(t, err)
+	assert.Empty(t, counts)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestDeleteMCPServersByAgent(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(deleteMCPServersSQL)).
+		WithArgs(uint64(1)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	assert.NoError(t, s.DeleteMCPServersByAgent(context.Background(), 1))
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCreateMCPServers(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	now := time.Now()
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO "agent_mcp_servers"`)).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(now).AddRow(now))
+	mock.ExpectCommit()
+
+	assert.NoError(t, s.CreateMCPServers(context.Background(), 1, []uint64{3, 4}))
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCreateMCPServersEmpty(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	assert.NoError(t, s.CreateMCPServers(context.Background(), 1, nil))
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// ---- agent_test_traces（单专家试跑 Trace，00024） ----
+
+var traceSummaryCols = []string{
+	"id", "agent_id", "agent_name", "status", "prompt", "model_name",
+	"rounds", "duration_ms", "output", "error_msg", "created_by", "created_at",
+}
+
+var traceDetailCols = append(append([]string(nil), traceSummaryCols...), "events")
+
+const listTracesFirstPageSQL = `SELECT id, agent_id, agent_name, status, prompt, model_name, rounds, duration_ms, output, error_msg, created_by, created_at FROM "agent_test_traces" WHERE agent_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2`
+
+const listTracesWithCursorSQL = `SELECT id, agent_id, agent_name, status, prompt, model_name, rounds, duration_ms, output, error_msg, created_by, created_at FROM "agent_test_traces" WHERE agent_id = $1 AND (created_at, id) < ($2, $3) ORDER BY created_at DESC, id DESC LIMIT $4`
+
+const getTestTraceSQL = `SELECT id, agent_id, agent_name, status, prompt, model_name, rounds, duration_ms, output, error_msg, created_by, created_at, events FROM "agent_test_traces" WHERE id = $1 AND agent_id = $2 ORDER BY "agent_test_traces"."id" LIMIT $3`
+
+func TestCreateTestTrace(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	now := time.Now()
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO "agent_test_traces"`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(101, now))
+	mock.ExpectCommit()
+
+	tr := &agentsvc.AgentTestTrace{
+		AgentID:   1,
+		AgentName: "BGP 路由专家",
+		Status:    "succeeded",
+		Prompt:    "检查邻居",
+		ModelName: "gpt-4o",
+		Rounds:    2,
+	}
+	err := s.CreateTestTrace(context.Background(), tr)
+	assert.NoError(t, err)
+	assert.Equal(t, uint64(101), tr.ID)
+	assert.NotNil(t, tr.Events, "nil Events 归一为非 nil 空切片")
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestListTestTracesByCursor(t *testing.T) {
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+
+	t.Run("首页不含游标条件且排除 events 列", func(t *testing.T) {
+		db, mock := newMockDB(t)
+		s := New(db)
+		mock.ExpectQuery(regexp.QuoteMeta(listTracesFirstPageSQL)).
+			WithArgs(uint64(1), 21).
+			WillReturnRows(sqlmock.NewRows(traceSummaryCols).
+				AddRow(10, 1, "BGP 路由专家", "succeeded", "p1", "gpt-4o", 2, 120, "ok", "", "alice", now))
+
+		items, err := s.ListTestTracesByCursor(context.Background(), 1, time.Time{}, 0, 21)
+		assert.NoError(t, err)
+		assert.Len(t, items, 1)
+		assert.Equal(t, uint64(10), items[0].ID)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("携带游标走 (created_at, id) 行值比较", func(t *testing.T) {
+		db, mock := newMockDB(t)
+		s := New(db)
+		mock.ExpectQuery(regexp.QuoteMeta(listTracesWithCursorSQL)).
+			WithArgs(uint64(1), now, uint64(10), 21).
+			WillReturnRows(sqlmock.NewRows(traceSummaryCols).
+				AddRow(9, 1, "BGP 路由专家", "failed", "p0", "gpt-4o", 1, 50, "", "timeout", "alice", now.Add(-time.Minute)))
+
+		items, err := s.ListTestTracesByCursor(context.Background(), 1, now, 10, 21)
+		assert.NoError(t, err)
+		assert.Len(t, items, 1)
+		assert.Equal(t, uint64(9), items[0].ID)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestGetTestTrace(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	eventsJSON := `[{"seq":1,"type":"llm_call","round":1,"started_at":"2026-12-14T10:00:00Z","duration_ms":30,"status":"succeeded","model":"gpt-4o"}]`
+	mock.ExpectQuery(regexp.QuoteMeta(getTestTraceSQL)).
+		WithArgs(uint64(10), uint64(1), 1).
+		WillReturnRows(sqlmock.NewRows(traceDetailCols).
+			AddRow(10, 1, "BGP 路由专家", "succeeded", "p1", "gpt-4o", 1, 30, "ok", "", "alice", now, eventsJSON))
+
+	tr, err := s.GetTestTrace(context.Background(), 1, 10)
+	assert.NoError(t, err)
+	assert.Equal(t, uint64(10), tr.ID)
+	assert.Len(t, tr.Events, 1)
+	assert.Equal(t, "llm_call", tr.Events[0].Type)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 

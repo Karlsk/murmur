@@ -1,6 +1,9 @@
 package service
 
 import (
+	"time"
+
+	agentapi "github.com/Karlsk/murmur/internal/agent/api"
 	"github.com/Karlsk/murmur/internal/platform/db"
 )
 
@@ -19,18 +22,24 @@ import (
 // 创建路径显式设值，DB 列 DEFAULT 只作直插 SQL 兜底。
 type Agent struct {
 	db.BaseMutable
-	Name             string  `gorm:"not null"` // 展示名（不唯一，决策 #5）
-	Description      string  `gorm:"not null"` // 用途说明，默认空串
-	ModelID          uint64  `gorm:"not null"` // 主模型 models.id（RESTRICT）
-	FallbackModelID  *uint64 // 备用模型（一期配置位不启用；nil=未设置）
-	SystemPrompt     string  `gorm:"not null"`                   // 角色指令（Agent 的"灵魂"）
-	Temperature      float64 `gorm:"type:numeric(3,2);not null"` // 0.00-2.00（DB CHECK 兜底）
-	MaxOutputTokens  *int64  // NULL=跟随模型默认（chat 引擎读 nil 不设 option）
-	MaxContextTurns  int     `gorm:"not null"`                                             // 多轮对话携带的最大历史轮数（chat 引擎读）
-	Enabled          bool    `gorm:"not null"`                                             // 停用开关：false=保留配置且新会话被拒
-	RAGTopK          int     `gorm:"not null;column:rag_top_k"`                            // RAG 检索注入取回片段数（1-20，默认 3）
-	RAGMinSimilarity float64 `gorm:"type:numeric(4,3);not null;column:rag_min_similarity"` // RAG 注入过滤阈值（0-1，默认 0.750）
-	WorkflowID       *uint64 // 绑定的工作流（nil=未绑定；fk_agents_workflow RESTRICT）
+	Name              string            `gorm:"not null"` // 展示名（不唯一，决策 #5）
+	Description       string            `gorm:"not null"` // 用途说明，默认空串
+	ModelID           uint64            `gorm:"not null"` // 主模型 models.id（RESTRICT）
+	FallbackModelID   *uint64           // 备用模型（一期配置位不启用；nil=未设置）
+	SystemPrompt      string            `gorm:"not null"`                   // 角色指令（Agent 的"灵魂"）
+	Temperature       float64           `gorm:"type:numeric(3,2);not null"` // 0.00-2.00（DB CHECK 兜底）
+	MaxOutputTokens   *int64            // NULL=跟随模型默认（chat 引擎读 nil 不设 option）
+	MaxContextTurns   int               `gorm:"not null"`                                             // 多轮对话携带的最大历史轮数（chat 引擎读）
+	Enabled           bool              `gorm:"not null"`                                             // 停用开关：false=保留配置且新会话被拒
+	RAGTopK           int               `gorm:"not null;column:rag_top_k"`                            // RAG 检索注入取回片段数（1-20，默认 3）
+	RAGMinSimilarity  float64           `gorm:"type:numeric(4,3);not null;column:rag_min_similarity"` // RAG 注入过滤阈值（0-1，默认 0.750）
+	WorkflowID        *uint64           // 绑定的工作流（nil=未绑定；fk_agents_workflow RESTRICT）
+	Role              string            `gorm:"not null"` // 一等公民角色（coordinator/specialist/reviewer/edge_device）
+	RuntimeKind       string            `gorm:"not null"` // 执行形态（local_react/workflow_backed/remote_edge）
+	WhenToUse         string            `gorm:"not null"` // 专长触发说明
+	MaxRounds         int               `gorm:"not null"` // ReAct 轮数上限（1~32；禁 default tag）
+	PermissionGroupID *uint64           // 可空权限组 ID（外键由 00025 补加）
+	Labels            map[string]string `gorm:"type:jsonb;serializer:json"` // 标签键值对（写库前归一非 nil {}）
 }
 
 // TableName 显式表名（全模块约定：GORM 复数化不可靠，一律显式声明）。
@@ -60,3 +69,45 @@ type AgentKnowledgeBase struct {
 
 // TableName 显式表名。
 func (AgentKnowledgeBase) TableName() string { return "agent_knowledge_bases" }
+
+// AgentSkill 对应 agent_skills 表（00024）：Agent ↔ 运维技能多对多绑定。
+// agents 删除级联清理（ON DELETE CASCADE），skills 删除被拒（ON DELETE RESTRICT）。
+type AgentSkill struct {
+	AgentID   uint64    `gorm:"primaryKey;not null"`
+	SkillID   uint64    `gorm:"primaryKey;not null"`
+	CreatedAt time.Time `gorm:"type:timestamptz;not null;default:now()"`
+}
+
+// TableName 显式表名。
+func (AgentSkill) TableName() string { return "agent_skills" }
+
+// AgentMCPServer 对应 agent_mcp_servers 表（00024）：Agent ↔ MCP Server 整服多对多绑定。
+// agents 删除级联清理（ON DELETE CASCADE），mcp_servers 删除被拒（ON DELETE RESTRICT）。
+type AgentMCPServer struct {
+	AgentID     uint64    `gorm:"primaryKey;not null"`
+	MCPServerID uint64    `gorm:"primaryKey;not null;column:mcp_server_id"`
+	CreatedAt   time.Time `gorm:"type:timestamptz;not null;default:now()"`
+}
+
+// TableName 显式表名。
+func (AgentMCPServer) TableName() string { return "agent_mcp_servers" }
+
+// AgentTestTrace 对应 agent_test_traces 表（00024）：单专家独立试跑结构化轨迹。
+// 弱引用 agent_id（无 FK，删除 Agent 后保留历史留档）。
+type AgentTestTrace struct {
+	db.BaseAppendOnly
+	AgentID    uint64                      `gorm:"not null"`
+	AgentName  string                      `gorm:"not null"`
+	Status     string                      `gorm:"not null"` // succeeded | failed
+	Prompt     string                      `gorm:"not null"`
+	ModelName  string                      `gorm:"not null"`
+	Rounds     int                         `gorm:"not null"`
+	DurationMs int                         `gorm:"not null"`
+	Output     string                      `gorm:"not null"`
+	ErrorMsg   string                      `gorm:"not null"`
+	Events     []agentapi.TraceEventSchema `gorm:"type:jsonb;serializer:json"`
+	CreatedBy  string                      `gorm:"not null"`
+}
+
+// TableName 显式表名。
+func (AgentTestTrace) TableName() string { return "agent_test_traces" }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
@@ -17,7 +18,10 @@ import (
 	"github.com/Karlsk/murmur/internal/platform/errs"
 	"github.com/Karlsk/murmur/internal/platform/page"
 	"github.com/Karlsk/murmur/internal/platform/schema"
+	"github.com/Karlsk/murmur/internal/platform/swarmtypes"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	skillsapi "github.com/Karlsk/murmur/internal/skills/api"
 )
 
 // service 测试：stub 本模块 Store / provider 的 ModelService / cacheManager，
@@ -27,24 +31,38 @@ import (
 
 // stubStore 按方法注入行为；未注入的方法返回零值。calls 记录调用足迹供断言。
 type stubStore struct {
-	getByID     func(ctx context.Context, id uint64) (*Agent, error)
-	createAgent func(ctx context.Context, a *Agent) error
-	listAgents  func(ctx context.Context, p page.OffsetParams) (page.OffsetResult[Agent], error)
-	updateAgent func(ctx context.Context, a *Agent) error
-	deleteAgent func(ctx context.Context, id uint64) error
-	listTools   func(ctx context.Context, agentID uint64) ([]uint64, error)
-	deleteTools func(ctx context.Context, agentID uint64) error
-	createTools func(ctx context.Context, agentID uint64, toolIDs []uint64) error
-	countTools  func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
-	listKBs     func(ctx context.Context, agentID uint64) ([]uint64, error)
-	deleteKBs   func(ctx context.Context, agentID uint64) error
-	createKBs   func(ctx context.Context, agentID uint64, kbIDs []uint64) error
-	countKBs    func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
+	getByID          func(ctx context.Context, id uint64) (*Agent, error)
+	createAgent      func(ctx context.Context, a *Agent) error
+	listAgents       func(ctx context.Context, p page.OffsetParams, role string) (page.OffsetResult[Agent], error)
+	listAgentsByIDs  func(ctx context.Context, ids []uint64) ([]Agent, error)
+	updateAgent      func(ctx context.Context, a *Agent) error
+	deleteAgent      func(ctx context.Context, id uint64) error
+	listTools        func(ctx context.Context, agentID uint64) ([]uint64, error)
+	deleteTools      func(ctx context.Context, agentID uint64) error
+	createTools      func(ctx context.Context, agentID uint64, toolIDs []uint64) error
+	countTools       func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
+	listKBs          func(ctx context.Context, agentID uint64) ([]uint64, error)
+	deleteKBs        func(ctx context.Context, agentID uint64) error
+	createKBs        func(ctx context.Context, agentID uint64, kbIDs []uint64) error
+	countKBs         func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
+	listSkills       func(ctx context.Context, agentID uint64) ([]uint64, error)
+	deleteSkills     func(ctx context.Context, agentID uint64) error
+	createSkills     func(ctx context.Context, agentID uint64, skillIDs []uint64) error
+	countSkills      func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
+	listMCPServers   func(ctx context.Context, agentID uint64) ([]uint64, error)
+	deleteMCPServers func(ctx context.Context, agentID uint64) error
+	createMCPServers func(ctx context.Context, agentID uint64, serverIDs []uint64) error
+	countMCPServers  func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
+	createTestTrace  func(ctx context.Context, trace *AgentTestTrace) error
+	listTestTraces   func(ctx context.Context, agentID uint64, beforeCreatedAt time.Time, beforeID uint64, limit int) ([]AgentTestTrace, error)
+	getTestTrace     func(ctx context.Context, agentID, traceID uint64) (*AgentTestTrace, error)
 
 	calls struct {
 		getByID, createAgent, updateAgent, deleteAgent int
 		deleteTools, createTools                       int
 		deleteKBs, createKBs                           int
+		deleteSkills, createSkills                     int
+		deleteMCPServers, createMCPServers             int
 	}
 }
 
@@ -69,11 +87,18 @@ func (s *stubStore) GetAgentByID(ctx context.Context, id uint64) (*Agent, error)
 	return sampleAgent(id), nil
 }
 
-func (s *stubStore) ListAgents(ctx context.Context, p page.OffsetParams) (page.OffsetResult[Agent], error) {
+func (s *stubStore) ListAgents(ctx context.Context, p page.OffsetParams, role string) (page.OffsetResult[Agent], error) {
 	if s.listAgents != nil {
-		return s.listAgents(ctx, p)
+		return s.listAgents(ctx, p, role)
 	}
 	return page.NewOffsetResult([]Agent{}, p, 0), nil
+}
+
+func (s *stubStore) ListAgentsByIDs(ctx context.Context, ids []uint64) ([]Agent, error) {
+	if s.listAgentsByIDs != nil {
+		return s.listAgentsByIDs(ctx, ids)
+	}
+	return []Agent{}, nil
 }
 
 func (s *stubStore) UpdateAgent(ctx context.Context, a *Agent) error {
@@ -155,12 +180,95 @@ func (s *stubStore) CreateKBs(ctx context.Context, agentID uint64, kbIDs []uint6
 	return nil
 }
 
+func (s *stubStore) ListSkillIDsByAgent(ctx context.Context, agentID uint64) ([]uint64, error) {
+	if s.listSkills != nil {
+		return s.listSkills(ctx, agentID)
+	}
+	return nil, nil
+}
+
+func (s *stubStore) CountSkillsByAgentIDs(ctx context.Context, ids []uint64) (map[uint64]int64, error) {
+	if s.countSkills != nil {
+		return s.countSkills(ctx, ids)
+	}
+	return map[uint64]int64{}, nil
+}
+
+func (s *stubStore) DeleteSkillsByAgent(ctx context.Context, agentID uint64) error {
+	s.calls.deleteSkills++
+	if s.deleteSkills != nil {
+		return s.deleteSkills(ctx, agentID)
+	}
+	return nil
+}
+
+func (s *stubStore) CreateSkills(ctx context.Context, agentID uint64, skillIDs []uint64) error {
+	s.calls.createSkills++
+	if s.createSkills != nil {
+		return s.createSkills(ctx, agentID, skillIDs)
+	}
+	return nil
+}
+
+func (s *stubStore) ListMCPServerIDsByAgent(ctx context.Context, agentID uint64) ([]uint64, error) {
+	if s.listMCPServers != nil {
+		return s.listMCPServers(ctx, agentID)
+	}
+	return nil, nil
+}
+
+func (s *stubStore) CountMCPServersByAgentIDs(ctx context.Context, ids []uint64) (map[uint64]int64, error) {
+	if s.countMCPServers != nil {
+		return s.countMCPServers(ctx, ids)
+	}
+	return map[uint64]int64{}, nil
+}
+
+func (s *stubStore) DeleteMCPServersByAgent(ctx context.Context, agentID uint64) error {
+	s.calls.deleteMCPServers++
+	if s.deleteMCPServers != nil {
+		return s.deleteMCPServers(ctx, agentID)
+	}
+	return nil
+}
+
+func (s *stubStore) CreateMCPServers(ctx context.Context, agentID uint64, serverIDs []uint64) error {
+	s.calls.createMCPServers++
+	if s.createMCPServers != nil {
+		return s.createMCPServers(ctx, agentID, serverIDs)
+	}
+	return nil
+}
+
+func (s *stubStore) CreateTestTrace(ctx context.Context, trace *AgentTestTrace) error {
+	if s.createTestTrace != nil {
+		return s.createTestTrace(ctx, trace)
+	}
+	trace.ID = 100
+	return nil
+}
+
+func (s *stubStore) ListTestTracesByCursor(ctx context.Context, agentID uint64, beforeCreatedAt time.Time, beforeID uint64, limit int) ([]AgentTestTrace, error) {
+	if s.listTestTraces != nil {
+		return s.listTestTraces(ctx, agentID, beforeCreatedAt, beforeID, limit)
+	}
+	return []AgentTestTrace{}, nil
+}
+
+func (s *stubStore) GetTestTrace(ctx context.Context, agentID, traceID uint64) (*AgentTestTrace, error) {
+	if s.getTestTrace != nil {
+		return s.getTestTrace(ctx, agentID, traceID)
+	}
+	return nil, gorm.ErrRecordNotFound
+}
+
 // stubModels 覆写 Get（存在性预检）与 ListByIDs（列表聚合名映射）；
 // 其余方法由内嵌接口兜底（本 service 只用这两个）。
 type stubModels struct {
 	providerapi.ModelService
-	get       func(ctx context.Context, req providerapi.GetModelReq) (*providerapi.ModelSchema, error)
-	listByIDs func(ctx context.Context, req providerapi.ListModelsByIDsReq) ([]providerapi.ModelSchema, error)
+	get              func(ctx context.Context, req providerapi.GetModelReq) (*providerapi.ModelSchema, error)
+	listByIDs        func(ctx context.Context, req providerapi.ListModelsByIDsReq) ([]providerapi.ModelSchema, error)
+	resolveLLMConfig func(ctx context.Context, req providerapi.ResolveLLMConfigReq) (*providerapi.LLMConfig, error)
 }
 
 func (s *stubModels) Get(ctx context.Context, req providerapi.GetModelReq) (*providerapi.ModelSchema, error) {
@@ -171,15 +279,29 @@ func (s *stubModels) ListByIDs(ctx context.Context, req providerapi.ListModelsBy
 	return s.listByIDs(ctx, req)
 }
 
-// stubMCPClient 内嵌接口兜底，只覆写 GetToolsByIDs（agent 本批唯一消费的方法，
-// 小接口惯例——service 可另声明窄接口，此处直接用整面 + 内嵌兜底）。
+func (s *stubModels) ResolveLLMConfig(ctx context.Context, req providerapi.ResolveLLMConfigReq) (*providerapi.LLMConfig, error) {
+	if s.resolveLLMConfig != nil {
+		return s.resolveLLMConfig(ctx, req)
+	}
+	return nil, providerapi.ErrModelNotFound
+}
+
+// stubMCPClient 内嵌接口兜底，覆写 GetToolsByIDs 与 ToolSourceFor。
 type stubMCPClient struct {
 	mcpapi.MCPClientService
 	getToolsByIDs func(ctx context.Context, req mcpapi.GetToolsByIDsReq) ([]mcpapi.ToolCheck, error)
+	toolSourceFor func(req mcpapi.ToolSourceReq) tool.Source
 }
 
 func (s *stubMCPClient) GetToolsByIDs(ctx context.Context, req mcpapi.GetToolsByIDsReq) ([]mcpapi.ToolCheck, error) {
 	return s.getToolsByIDs(ctx, req)
+}
+
+func (s *stubMCPClient) ToolSourceFor(req mcpapi.ToolSourceReq) tool.Source {
+	if s.toolSourceFor != nil {
+		return s.toolSourceFor(req)
+	}
+	return &staticToolSource{}
 }
 
 // okTools 默认工具桩：所有请求 id 均存在且 server 启用（既有用例只关心 FK 兜底路径）。
@@ -593,7 +715,7 @@ func TestList(t *testing.T) {
 	a3 := sampleAgent(3)
 	a3.ModelID = 999
 	st := &stubStore{
-		listAgents: func(ctx context.Context, p page.OffsetParams) (page.OffsetResult[Agent], error) {
+		listAgents: func(ctx context.Context, p page.OffsetParams, role string) (page.OffsetResult[Agent], error) {
 			return page.NewOffsetResult([]Agent{*a1, *a2, *a3}, p, 3), nil
 		},
 		countTools: func(ctx context.Context, ids []uint64) (map[uint64]int64, error) {
@@ -635,7 +757,7 @@ func TestList(t *testing.T) {
 func TestList_AggregateErrors(t *testing.T) {
 	// 工具计数失败 → 整列表失败（聚合是列表契约一部分，不静默降级）。
 	st := &stubStore{
-		listAgents: func(ctx context.Context, p page.OffsetParams) (page.OffsetResult[Agent], error) {
+		listAgents: func(ctx context.Context, p page.OffsetParams, role string) (page.OffsetResult[Agent], error) {
 			return page.NewOffsetResult([]Agent{*sampleAgent(1)}, p, 1), nil
 		},
 		countTools: func(ctx context.Context, ids []uint64) (map[uint64]int64, error) {
@@ -922,4 +1044,240 @@ func TestBindTools_Validation(t *testing.T) {
 
 	_, err = svc.BindTools(context.Background(), agentapi.BindToolsReq{ID: 1, ToolIDs: []uint64{10, 10}})
 	assert.Error(t, err)
+}
+
+// ---- Specialist Upgrade（swarm-phase1 spec 03：默认兼容、4 表绑定、role 过滤、FK 翻译） ----
+
+func TestCreate_LegacyDefaultsAndFullSpecialist(t *testing.T) {
+	t.Run("旧版最小请求自动补默认值", func(t *testing.T) {
+		var saved *Agent
+		st := &stubStore{
+			createAgent: func(ctx context.Context, a *Agent) error {
+				a.ID = 77
+				saved = a
+				return nil
+			},
+		}
+		svc := newSvc(st, okModels(), &stubCache{})
+
+		resp, err := svc.Create(context.Background(), agentapi.CreateAgentReq{
+			Name:    "旧版助手",
+			ModelID: 5,
+		})
+		assert.NoError(t, err)
+		assert.Equal(t, "specialist", saved.Role)
+		assert.Equal(t, "local_react", saved.RuntimeKind)
+		assert.Equal(t, 8, saved.MaxRounds)
+		assert.NotNil(t, saved.Labels)
+		assert.Empty(t, saved.Labels)
+		assert.Equal(t, "specialist", resp.Role)
+		assert.Equal(t, "local_react", resp.RuntimeKind)
+		assert.Equal(t, 8, resp.MaxRounds)
+		assert.NotNil(t, resp.Labels)
+	})
+
+	t.Run("全量专家字段与四表绑定同步落库", func(t *testing.T) {
+		rounds := 16
+		pgID := uint64(9)
+		var gotSkills, gotServers []uint64
+		st := &stubStore{
+			createSkills: func(ctx context.Context, agentID uint64, ids []uint64) error {
+				gotSkills = ids
+				return nil
+			},
+			createMCPServers: func(ctx context.Context, agentID uint64, ids []uint64) error {
+				gotServers = ids
+				return nil
+			},
+		}
+		svc := newSvc(st, okModels(), &stubCache{})
+
+		resp, err := svc.Create(context.Background(), agentapi.CreateAgentReq{
+			Name:              "BGP 路由专家",
+			ModelID:           5,
+			Role:              "coordinator",
+			RuntimeKind:       "workflow_backed",
+			WhenToUse:         "排查 BGP 抖动",
+			MaxRounds:         &rounds,
+			PermissionGroupID: &pgID,
+			MCPServerIDs:      []uint64{3, 4},
+			SkillIDs:          []uint64{10, 20},
+			Labels:            map[string]string{"domain": "bgp"},
+		})
+		assert.NoError(t, err)
+		assert.Equal(t, "coordinator", resp.Role)
+		assert.Equal(t, "workflow_backed", resp.RuntimeKind)
+		assert.Equal(t, "排查 BGP 抖动", resp.WhenToUse)
+		assert.Equal(t, 16, resp.MaxRounds)
+		if assert.NotNil(t, resp.PermissionGroupID) {
+			assert.Equal(t, "9", *resp.PermissionGroupID)
+		}
+		assert.Equal(t, map[string]string{"domain": "bgp"}, resp.Labels)
+		assert.Equal(t, []uint64{10, 20}, gotSkills)
+		assert.Equal(t, []uint64{3, 4}, gotServers)
+	})
+
+	t.Run("不存在 skill_id 与 mcp_server_id 走 FK 翻译为 404 哨兵", func(t *testing.T) {
+		stSkill := &stubStore{
+			createSkills: func(ctx context.Context, agentID uint64, ids []uint64) error { return fkErr() },
+		}
+		_, err := newSvc(stSkill, okModels(), &stubCache{}).Create(context.Background(), agentapi.CreateAgentReq{
+			Name: "x", ModelID: 5, SkillIDs: []uint64{999},
+		})
+		assert.ErrorIs(t, err, skillsapi.ErrSkillNotFound)
+
+		stSrv := &stubStore{
+			createMCPServers: func(ctx context.Context, agentID uint64, ids []uint64) error { return fkErr() },
+		}
+		_, err = newSvc(stSrv, okModels(), &stubCache{}).Create(context.Background(), agentapi.CreateAgentReq{
+			Name: "x", ModelID: 5, MCPServerIDs: []uint64{888},
+		})
+		assert.ErrorIs(t, err, mcpapi.ErrMCPServerNotFound)
+	})
+}
+
+func TestUpdate_ReplacesSkillsAndMCPServers(t *testing.T) {
+	st := &stubStore{}
+	cm := &stubCache{}
+	svc := newSvc(st, okModels(), cm)
+	rounds := 12
+
+	resp, err := svc.Update(context.Background(), agentapi.UpdateAgentReq{
+		ID:           1,
+		Name:         "更新后专家",
+		ModelID:      5,
+		Role:         "reviewer",
+		MaxRounds:    &rounds,
+		SkillIDs:     []uint64{11},
+		MCPServerIDs: []uint64{22},
+		Labels:       map[string]string{"tier": "core"},
+	})
+	assert.NoError(t, err)
+	assert.Equal(t, "reviewer", resp.Role)
+	assert.Equal(t, 12, resp.MaxRounds)
+	assert.Equal(t, 1, st.calls.deleteSkills)
+	assert.Equal(t, 1, st.calls.createSkills)
+	assert.Equal(t, 1, st.calls.deleteMCPServers)
+	assert.Equal(t, 1, st.calls.createMCPServers)
+	assert.Equal(t, []string{"detail:1"}, cm.deletedKeys)
+}
+
+func TestGet_ReturnsSkillsAndMCPServersNonNil(t *testing.T) {
+	st := &stubStore{
+		listSkills:     func(ctx context.Context, agentID uint64) ([]uint64, error) { return []uint64{10, 20}, nil },
+		listMCPServers: func(ctx context.Context, agentID uint64) ([]uint64, error) { return nil, nil },
+	}
+	svc := newSvc(st, okModels(), &stubCache{})
+
+	d, err := svc.Get(context.Background(), agentapi.GetAgentReq{ID: 1})
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"10", "20"}, d.SkillIDs)
+	assert.NotNil(t, d.MCPServerIDs)
+	assert.Empty(t, d.MCPServerIDs)
+	assert.NotNil(t, d.Labels)
+}
+
+func TestList_WithRoleFilterAndSkillServerCounts(t *testing.T) {
+	var gotRole string
+	a1 := sampleAgent(1)
+	a1.Role = "specialist"
+	st := &stubStore{
+		listAgents: func(ctx context.Context, p page.OffsetParams, role string) (page.OffsetResult[Agent], error) {
+			gotRole = role
+			return page.NewOffsetResult([]Agent{*a1}, p, 1), nil
+		},
+		countSkills: func(ctx context.Context, ids []uint64) (map[uint64]int64, error) {
+			return map[uint64]int64{1: 3}, nil
+		},
+		countMCPServers: func(ctx context.Context, ids []uint64) (map[uint64]int64, error) {
+			return map[uint64]int64{1: 2}, nil
+		},
+	}
+	svc := newSvc(st, okModels(), &stubCache{})
+
+	res, err := svc.List(context.Background(), agentapi.ListAgentsReq{Page: 1, PageSize: 20, Role: "specialist"})
+	assert.NoError(t, err)
+	assert.Equal(t, "specialist", gotRole)
+	assert.Len(t, res.Items, 1)
+	assert.Equal(t, int64(3), res.Items[0].SkillCount)
+	assert.Equal(t, int64(2), res.Items[0].MCPServerCount)
+}
+
+// ---- US3: GetAgentCard / ListAgentCards ----
+
+func TestGetAgentCard(t *testing.T) {
+	t.Run("返回完整 AgentCard 且本地常为在线", func(t *testing.T) {
+		a := sampleAgent(42)
+		a.Name = "BGP 路由专家"
+		a.Role = "specialist"
+		a.RuntimeKind = "local_react"
+		a.WhenToUse = "排查 BGP 震荡与路由黑洞"
+		a.Labels = map[string]string{"domain": "bgp"}
+		st := &stubStore{
+			getByID: func(_ context.Context, id uint64) (*Agent, error) {
+				assert.Equal(t, uint64(42), id)
+				return a, nil
+			},
+		}
+		svc := newSvc(st, okModels(), &stubCache{})
+
+		card, err := svc.GetAgentCard(context.Background(), 42)
+		assert.NoError(t, err)
+		assert.Equal(t, &swarmtypes.AgentCard{
+			AgentID:     "42",
+			Name:        "BGP 路由专家",
+			Role:        swarmtypes.RoleSpecialist,
+			RuntimeKind: swarmtypes.RuntimeLocalReact,
+			WhenToUse:   "排查 BGP 震荡与路由黑洞",
+			Labels:      map[string]string{"domain": "bgp"},
+			Online:      true,
+		}, card)
+	})
+
+	t.Run("不存在返 ErrAgentNotFound", func(t *testing.T) {
+		st := &stubStore{
+			getByID: func(context.Context, uint64) (*Agent, error) { return nil, gorm.ErrRecordNotFound },
+		}
+		_, err := newSvc(st, okModels(), &stubCache{}).GetAgentCard(context.Background(), 999)
+		assert.ErrorIs(t, err, agentapi.ErrAgentNotFound)
+	})
+}
+
+func TestListAgentCards(t *testing.T) {
+	t.Run("空切片零查询返非 nil 空切片", func(t *testing.T) {
+		called := false
+		st := &stubStore{
+			listAgentsByIDs: func(context.Context, []uint64) ([]Agent, error) {
+				called = true
+				return nil, nil
+			},
+		}
+		cards, err := newSvc(st, okModels(), &stubCache{}).ListAgentCards(context.Background(), nil)
+		assert.NoError(t, err)
+		assert.False(t, called)
+		assert.NotNil(t, cards)
+		assert.Empty(t, cards)
+	})
+
+	t.Run("去重批量查询并映射全部存在的 AgentCard", func(t *testing.T) {
+		a1 := sampleAgent(1)
+		a1.Role = "coordinator"
+		a2 := sampleAgent(2)
+		a2.Role = "reviewer"
+		var gotIDs []uint64
+		st := &stubStore{
+			listAgentsByIDs: func(_ context.Context, ids []uint64) ([]Agent, error) {
+				gotIDs = ids
+				return []Agent{*a1, *a2}, nil
+			},
+		}
+		cards, err := newSvc(st, okModels(), &stubCache{}).ListAgentCards(context.Background(), []uint64{1, 2, 1, 99})
+		assert.NoError(t, err)
+		assert.Equal(t, []uint64{1, 2, 99}, gotIDs, "入参 ID 去重")
+		assert.Len(t, cards, 2)
+		assert.Equal(t, swarmtypes.RoleCoordinator, cards[0].Role)
+		assert.Equal(t, swarmtypes.RoleReviewer, cards[1].Role)
+		assert.True(t, cards[0].Online)
+		assert.True(t, cards[1].Online)
+	})
 }

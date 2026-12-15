@@ -2,8 +2,12 @@ package api
 
 import (
 	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/Karlsk/murmur/internal/platform/schema"
+	"github.com/Karlsk/murmur/internal/platform/swarmtypes"
 )
 
 // 本文件是 agent 模块的请求 / 响应契约：binding tag 管字段格式，Validate() 管跨字段规则。
@@ -30,6 +34,13 @@ type AgentSchema struct {
 	RAGMinSimilarity float64 `json:"rag_min_similarity"`
 	// WorkflowID 绑定的工作流（null=未绑定，字符串化外键）。
 	WorkflowID *string `json:"workflow_id"`
+	// 一等公民专家扩展字段（swarm-phase1 spec 03 / 00024）：
+	Role              string            `json:"role"`                // coordinator | specialist | reviewer | edge_device
+	RuntimeKind       string            `json:"runtime_kind"`        // local_react | workflow_backed | remote_edge
+	WhenToUse         string            `json:"when_to_use"`         // 专长边界与触发说明
+	MaxRounds         int               `json:"max_rounds"`          // ReAct 工具调用轮数上限（1~32）
+	PermissionGroupID *string           `json:"permission_group_id"` // null=未绑定权限组（外键由 00025 补加）
+	Labels            map[string]string `json:"labels"`              // 标签键值对（非 nil，空为 {}）
 }
 
 // AgentListItem 列表项：AgentSchema + 当页批量现读的聚合列（模型展示名 / 绑定工具数，
@@ -37,19 +48,22 @@ type AgentSchema struct {
 // ModelName 为空串表示悬空引用（模型已被删），前端 fallback 显示 model_id。
 type AgentListItem struct {
 	AgentSchema
-	ModelName string `json:"model_name"` // 关联模型展示名（悬空引用为 ""）
-	ToolCount int64  `json:"tool_count"` // 绑定 MCP 工具数
-	KBCount   int64  `json:"kb_count"`   // 绑定知识库数（chat 检索注入的召回范围）
+	ModelName      string `json:"model_name"`       // 关联模型展示名（悬空引用为 ""）
+	ToolCount      int64  `json:"tool_count"`       // 绑定 MCP 工具数
+	KBCount        int64  `json:"kb_count"`         // 绑定知识库数（chat 检索注入的召回范围）
+	SkillCount     int64  `json:"skill_count"`      // 绑定运维技能数（agent_skills）
+	MCPServerCount int64  `json:"mcp_server_count"` // 绑定 MCP Server 整服数（agent_mcp_servers）
 }
 
-// AgentDetailSchema Agent 详情：AgentSchema + 绑定工具 / 知识库 id 列表。
-// 嵌入字段 JSON 展平（detail = 全部 agent 字段 + tool_ids + knowledge_base_ids）。
-// ToolIDs / KnowledgeBaseIDs 由 service 保证非 nil（空绑定返 []，不返 null，
+// AgentDetailSchema Agent 详情：AgentSchema + 绑定工具 / 知识库 / Server / 技能 id 列表。
+// 嵌入字段 JSON 展平；全部绑定切片由 service 保证非 nil（空绑定返 []，不返 null，
 // 接口规范《空值约定》）。
 type AgentDetailSchema struct {
 	AgentSchema
 	ToolIDs          []string `json:"tool_ids"`           // 绑定的 mcp_tools.id（字符串化）
 	KnowledgeBaseIDs []string `json:"knowledge_base_ids"` // 绑定的 knowledge_bases.id（字符串化）
+	MCPServerIDs     []string `json:"mcp_server_ids"`     // 绑定的 mcp_servers.id（字符串化）
+	SkillIDs         []string `json:"skill_ids"`          // 绑定的 skills.id（字符串化）
 }
 
 // AgentListResult Agent 偏移分页结果。agents 是极小配置表，按接口规范走偏移分页
@@ -78,9 +92,24 @@ const (
 	MaxContextTurnsMin     = 1
 	MaxContextTurnsMax     = 100
 	DefaultMaxContextTurns = 10
-	// MaxToolBindings 单 Agent 绑定工具数上限（uq 防重复；10 = 用户 spec 定稿
-	// 2026-09-28：防 tools 参数过长影响 LLM 效率；binding tag max=10 与本常量对齐）。
-	MaxToolBindings = 10
+	// MaxToolBindings 单 Agent 绑定精细工具数上限（swarm-phase1 spec 03 从 10 放宽至 64；
+	// binding tag max=64 与本常量对齐）。
+	MaxToolBindings = 64
+	// MaxMCPServerBindings 单 Agent 绑定 MCP Server 整服上限（binding tag max=32 与本常量对齐）。
+	MaxMCPServerBindings = 32
+	// MaxSkillBindings 单 Agent 绑定运维技能上限（binding tag max=32 与本常量对齐）。
+	MaxSkillBindings = 32
+	// MaxWhenToUseLen when_to_use 专长说明最大字符数。
+	MaxWhenToUseLen = 2000
+	// MaxTestPromptLen 单专家试跑输入 prompt 最大字符数（api_contract §2.1）。
+	MaxTestPromptLen = 16000
+	// MaxRoundsMin / MaxRoundsMax / DefaultMaxRounds 与 00024 CHECK (max_rounds BETWEEN 1 AND 32) 对齐。
+	MaxRoundsMin     = 1
+	MaxRoundsMax     = 32
+	DefaultMaxRounds = 8
+	// DefaultRole / DefaultRuntimeKind 与 00024 列 DEFAULT 对齐（旧版请求缺省值）。
+	DefaultRole        = string(swarmtypes.RoleSpecialist)
+	DefaultRuntimeKind = string(swarmtypes.RuntimeLocalReact)
 	// MaxKBBindings 单 Agent 绑定知识库数上限 = ragapi.MaxRetrieveKBs：检索一次最多
 	// 10 个 KB，绑超则 chat 注入的 Retrieve 必撞 kb_ids 上限、运行期才爆——绑定期挡
 	//（binding tag max=10 与本常量对齐；数值取等）。
@@ -104,7 +133,7 @@ type CreateAgentReq struct {
 	MaxOutputTokens *int64   `json:"max_output_tokens" binding:"omitempty,min=1"`
 	MaxContextTurns *int     `json:"max_context_turns" binding:"omitempty,min=1,max=100"`
 	Enabled         *bool    `json:"enabled"` // 未传 = true（创建即启用）
-	ToolIDs         []uint64 `json:"tool_ids" binding:"omitempty,max=10,dive,gt=0"`
+	ToolIDs         []uint64 `json:"tool_ids" binding:"omitempty,max=64,dive,gt=0"`
 	// KnowledgeBaseIDs 绑定的知识库（RAG 召回范围，多对多）；kb 不存在时 FK 23503
 	// 由 service 翻译 ErrKnowledgeBaseNotFound（agent 不依赖 rag，FK 是唯一校验）。
 	KnowledgeBaseIDs []uint64 `json:"knowledge_base_ids" binding:"omitempty,max=10,dive,gt=0"`
@@ -116,11 +145,21 @@ type CreateAgentReq struct {
 	// workflow 不存在时 FK 23503 由 service 翻译 ErrWorkflowNotFound（agent 不得
 	// 依赖 workflow（依赖清单），FK 是存在性的唯一校验——与 KnowledgeBaseIDs 同款）。
 	WorkflowID *uint64 `json:"workflow_id" binding:"omitempty,gt=0"`
+	// 一等公民专家扩展字段（缺省由 service 按向后兼容默认值补齐）：
+	Role              string            `json:"role" binding:"omitempty,oneof=coordinator specialist reviewer edge_device"`
+	RuntimeKind       string            `json:"runtime_kind" binding:"omitempty,oneof=local_react workflow_backed remote_edge"`
+	WhenToUse         string            `json:"when_to_use" binding:"omitempty,max=2000"`
+	MaxRounds         *int              `json:"max_rounds" binding:"omitempty,min=1,max=32"`
+	PermissionGroupID *uint64           `json:"permission_group_id" binding:"omitempty,gt=0"`
+	MCPServerIDs      []uint64          `json:"mcp_server_ids" binding:"omitempty,max=32,dive,gt=0"`
+	SkillIDs          []uint64          `json:"skill_ids" binding:"omitempty,max=32,dive,gt=0"`
+	Labels            map[string]string `json:"labels"`
 }
 
 // Validate 跨字段校验（字段格式由 binding tag 管）。
 func (r CreateAgentReq) Validate() error {
-	return validateAgent(r.ModelID, r.FallbackModelID, r.ToolIDs, r.KnowledgeBaseIDs)
+	return validateAgent(r.ModelID, r.FallbackModelID, r.Role, r.RuntimeKind, r.WhenToUse, r.MaxRounds, r.PermissionGroupID,
+		r.ToolIDs, r.KnowledgeBaseIDs, r.MCPServerIDs, r.SkillIDs)
 }
 
 // UpdateAgentReq 整体更新请求（PUT 语义：全量提交，缺省字段按零值覆盖）。
@@ -137,7 +176,7 @@ type UpdateAgentReq struct {
 	MaxOutputTokens *int64   `json:"max_output_tokens" binding:"omitempty,min=1"`
 	MaxContextTurns *int     `json:"max_context_turns" binding:"omitempty,min=1,max=100"`
 	Enabled         *bool    `json:"enabled"` // 未传 = true（PUT 全量；前端漏发会被置回启用）
-	ToolIDs         []uint64 `json:"tool_ids" binding:"omitempty,max=10,dive,gt=0"`
+	ToolIDs         []uint64 `json:"tool_ids" binding:"omitempty,max=64,dive,gt=0"`
 	// KnowledgeBaseIDs 同 CreateAgentReq（PUT 全量覆盖：绑定事务内先删后插）。
 	KnowledgeBaseIDs []uint64 `json:"knowledge_base_ids" binding:"omitempty,max=10,dive,gt=0"`
 	// RAGTopK / RAGMinSimilarity 同 CreateAgentReq。
@@ -145,6 +184,15 @@ type UpdateAgentReq struct {
 	RAGMinSimilarity *float64 `json:"rag_min_similarity" binding:"omitempty,gte=0,lte=1"`
 	// WorkflowID 同 CreateAgentReq（PUT 全量语义：缺省 / null = 解绑）。
 	WorkflowID *uint64 `json:"workflow_id" binding:"omitempty,gt=0"`
+	// 一等公民专家扩展字段（PUT 全量覆盖；未传枚举/轮数按缺省值补齐）：
+	Role              string            `json:"role" binding:"omitempty,oneof=coordinator specialist reviewer edge_device"`
+	RuntimeKind       string            `json:"runtime_kind" binding:"omitempty,oneof=local_react workflow_backed remote_edge"`
+	WhenToUse         string            `json:"when_to_use" binding:"omitempty,max=2000"`
+	MaxRounds         *int              `json:"max_rounds" binding:"omitempty,min=1,max=32"`
+	PermissionGroupID *uint64           `json:"permission_group_id" binding:"omitempty,gt=0"`
+	MCPServerIDs      []uint64          `json:"mcp_server_ids" binding:"omitempty,max=32,dive,gt=0"`
+	SkillIDs          []uint64          `json:"skill_ids" binding:"omitempty,max=32,dive,gt=0"`
+	Labels            map[string]string `json:"labels"`
 }
 
 // Validate 跨字段校验；ID>0 由本方法兜底（防绕过 handler 的调用方）。
@@ -152,7 +200,8 @@ func (r UpdateAgentReq) Validate() error {
 	if r.ID == 0 {
 		return fmt.Errorf("id 必填")
 	}
-	return validateAgent(r.ModelID, r.FallbackModelID, r.ToolIDs, r.KnowledgeBaseIDs)
+	return validateAgent(r.ModelID, r.FallbackModelID, r.Role, r.RuntimeKind, r.WhenToUse, r.MaxRounds, r.PermissionGroupID,
+		r.ToolIDs, r.KnowledgeBaseIDs, r.MCPServerIDs, r.SkillIDs)
 }
 
 // GetAgentReq / DeleteAgentReq 单条取 / 删请求（路径参数 id）。
@@ -172,14 +221,20 @@ type DeleteAgentReq struct {
 // Validate 跨字段校验；当前无跨字段规则。
 func (r DeleteAgentReq) Validate() error { return nil }
 
-// ListAgentsReq 偏移分页列表请求（配置表，无筛选——需要时再加，不预留）。
+// ListAgentsReq 偏移分页列表请求（支持按 role 筛选一等公民专家）。
 type ListAgentsReq struct {
-	Page     int `form:"page" binding:"omitempty,min=1"`
-	PageSize int `form:"page_size" binding:"omitempty,min=1,max=100"`
+	Page     int    `form:"page" binding:"omitempty,min=1"`
+	PageSize int    `form:"page_size" binding:"omitempty,min=1,max=100"`
+	Role     string `form:"role" binding:"omitempty,oneof=coordinator specialist reviewer edge_device"`
 }
 
-// Validate 跨字段校验；当前无跨字段规则。
-func (r ListAgentsReq) Validate() error { return nil }
+// Validate 校验可选 role 枚举值（直调 service 同样受保护）。
+func (r ListAgentsReq) Validate() error {
+	if r.Role != "" && !isValidRole(r.Role) {
+		return fmt.Errorf("role 须为 coordinator / specialist / reviewer / edge_device")
+	}
+	return nil
+}
 
 // BindToolsSchema 绑定工具结果：生效的 tool_ids（字符串化，全量替换后的最终态）。
 // ToolIDs 由 service 保证非 nil（空绑定返 []）。
@@ -194,43 +249,201 @@ type BindToolsSchema struct {
 // VALIDATION_FAILED（server_mgmt_spec.md §5）。
 type BindToolsReq struct {
 	ID      uint64   `json:"-"`
-	ToolIDs []uint64 `json:"tool_ids" binding:"omitempty,max=10,dive,gt=0"`
+	ToolIDs []uint64 `json:"tool_ids" binding:"omitempty,max=64,dive,gt=0"`
 }
 
-// Validate 跨字段校验；ID>0 兜底 + tool_ids 去重（撞 uq 前提前 400 友好）。
+// Validate 跨字段校验；ID>0 兜底 + tool_ids 上限与去重（撞 uq 前提前 400 友好）。
 func (r BindToolsReq) Validate() error {
 	if r.ID == 0 {
 		return fmt.Errorf("id 必填")
 	}
-	seen := make(map[uint64]struct{}, len(r.ToolIDs))
-	for _, id := range r.ToolIDs {
+	return validateUniqueIDs("tool_ids", r.ToolIDs, MaxToolBindings)
+}
+
+// validateAgent 创建/更新共用的跨字段与值域规则。
+func validateAgent(modelID uint64, fallback *uint64, role, runtimeKind, whenToUse string,
+	maxRounds *int, permissionGroupID *uint64, toolIDs, kbIDs, mcpServerIDs, skillIDs []uint64) error {
+	if fallback != nil && *fallback == modelID {
+		return fmt.Errorf("fallback_model_id 不得等于 model_id（备用须是另一个模型）")
+	}
+	if role != "" && !isValidRole(role) {
+		return fmt.Errorf("role 须为 coordinator / specialist / reviewer / edge_device")
+	}
+	if runtimeKind != "" && !isValidRuntimeKind(runtimeKind) {
+		return fmt.Errorf("runtime_kind 须为 local_react / workflow_backed / remote_edge")
+	}
+	if utf8.RuneCountInString(whenToUse) > MaxWhenToUseLen {
+		return fmt.Errorf("when_to_use 长度不能超过 %d", MaxWhenToUseLen)
+	}
+	if maxRounds != nil && (*maxRounds < MaxRoundsMin || *maxRounds > MaxRoundsMax) {
+		return fmt.Errorf("max_rounds 须在 %d~%d 之间", MaxRoundsMin, MaxRoundsMax)
+	}
+	if permissionGroupID != nil && *permissionGroupID == 0 {
+		return fmt.Errorf("permission_group_id 须大于 0")
+	}
+	if err := validateUniqueIDs("tool_ids", toolIDs, MaxToolBindings); err != nil {
+		return err
+	}
+	if err := validateUniqueIDs("knowledge_base_ids", kbIDs, MaxKBBindings); err != nil {
+		return err
+	}
+	if err := validateUniqueIDs("mcp_server_ids", mcpServerIDs, MaxMCPServerBindings); err != nil {
+		return err
+	}
+	if err := validateUniqueIDs("skill_ids", skillIDs, MaxSkillBindings); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateUniqueIDs(field string, ids []uint64, maxLen int) error {
+	if len(ids) > maxLen {
+		return fmt.Errorf("%s 最多绑定 %d 个", field, maxLen)
+	}
+	seen := make(map[uint64]struct{}, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			return fmt.Errorf("%s 不得包含 0", field)
+		}
 		if _, dup := seen[id]; dup {
-			return fmt.Errorf("tool_ids 含重复 id %d", id)
+			return fmt.Errorf("%s 含重复 id %d", field, id)
 		}
 		seen[id] = struct{}{}
 	}
 	return nil
 }
 
-// validateAgent 创建/更新共用的跨字段规则：备用模型不得等于主模型；tool_ids /
-// knowledge_base_ids 不得重复（重复会撞 uq / 复合 PK，提前 400 比落库报错友好）。
-func validateAgent(modelID uint64, fallback *uint64, toolIDs, kbIDs []uint64) error {
-	if fallback != nil && *fallback == modelID {
-		return fmt.Errorf("fallback_model_id 不得等于 model_id（备用须是另一个模型）")
+func isValidRole(role string) bool {
+	switch swarmtypes.AgentRole(role) {
+	case swarmtypes.RoleCoordinator, swarmtypes.RoleSpecialist, swarmtypes.RoleReviewer, swarmtypes.RoleEdgeDevice:
+		return true
+	default:
+		return false
 	}
-	seen := make(map[uint64]struct{}, len(toolIDs))
-	for _, id := range toolIDs {
-		if _, dup := seen[id]; dup {
-			return fmt.Errorf("tool_ids 含重复 id %d", id)
-		}
-		seen[id] = struct{}{}
+}
+
+func isValidRuntimeKind(kind string) bool {
+	switch swarmtypes.RuntimeKind(kind) {
+	case swarmtypes.RuntimeLocalReact, swarmtypes.RuntimeWorkflowBacked, swarmtypes.RuntimeRemoteEdge:
+		return true
+	default:
+		return false
 	}
-	seenKB := make(map[uint64]struct{}, len(kbIDs))
-	for _, id := range kbIDs {
-		if _, dup := seenKB[id]; dup {
-			return fmt.Errorf("knowledge_base_ids 含重复 id %d", id)
-		}
-		seenKB[id] = struct{}{}
+}
+
+// ---- 单专家隔离试跑与 Trace 契约（swarm-phase1 spec 03 §3.2） ----
+
+// TraceEventSchema 单次试跑内按序采集的结构化事件（llm_call / tool_call / tool_result）。
+type TraceEventSchema struct {
+	Seq        int            `json:"seq"`
+	Type       string         `json:"type"` // llm_call | tool_call | tool_result
+	Round      int            `json:"round"`
+	StartedAt  time.Time      `json:"started_at"`
+	DurationMs int            `json:"duration_ms"`
+	Status     string         `json:"status"` // succeeded | failed
+	Model      string         `json:"model,omitempty"`
+	ToolName   string         `json:"tool_name,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
+	Args       map[string]any `json:"args,omitempty"`
+	Output     string         `json:"output,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	IsError    bool           `json:"is_error,omitempty"`
+	TokenIn    int64          `json:"token_in,omitempty"`
+	TokenOut   int64          `json:"token_out,omitempty"`
+}
+
+// TestAgentReq 单专家试跑请求（POST /agents/:id/test）。AgentID 由路径 :id 赋值。
+type TestAgentReq struct {
+	AgentID uint64 `json:"-"`
+	Prompt  string `json:"prompt" binding:"required,min=1,max=16000"`
+}
+
+// Validate 校验路径 agent_id 非零及 prompt 长度在 1~16000 之间且非纯空白。
+func (r TestAgentReq) Validate() error {
+	if r.AgentID == 0 {
+		return fmt.Errorf("agent_id 必填")
+	}
+	trimmed := strings.TrimSpace(r.Prompt)
+	n := utf8.RuneCountInString(r.Prompt)
+	if trimmed == "" || n > MaxTestPromptLen {
+		return fmt.Errorf("prompt 长度须在 1~%d 之间且非纯空白", MaxTestPromptLen)
 	}
 	return nil
+}
+
+// TestAgentResult 单专家试跑响应（动作端点：成功/执行期失败均 200，成败见 Status）。
+type TestAgentResult struct {
+	TraceID    string             `json:"trace_id"`
+	Status     string             `json:"status"` // succeeded | failed
+	ModelName  string             `json:"model_name"`
+	Rounds     int                `json:"rounds"`
+	DurationMs int                `json:"duration_ms"`
+	Output     string             `json:"output"`
+	ErrorMsg   string             `json:"error_msg,omitempty"`
+	Events     []TraceEventSchema `json:"events"`
+}
+
+// ListTestTracesReq 单专家试跑历史列表请求（游标分页）。
+type ListTestTracesReq struct {
+	AgentID uint64 `json:"-"`
+	Limit   int    `form:"limit" binding:"omitempty,min=1,max=100"`
+	Cursor  string `form:"cursor"`
+}
+
+// Validate 校验 agent_id 与 limit 边界。
+func (r ListTestTracesReq) Validate() error {
+	if r.AgentID == 0 {
+		return fmt.Errorf("agent_id 必填")
+	}
+	if r.Limit < 0 || r.Limit > 100 {
+		return fmt.Errorf("limit 须在 1~100 之间")
+	}
+	return nil
+}
+
+// TestTraceSummarySchema 试跑历史列表摘要项（不含 events 大列）。
+type TestTraceSummarySchema struct {
+	ID         string    `json:"id"`
+	AgentID    string    `json:"agent_id"`
+	AgentName  string    `json:"agent_name"`
+	Status     string    `json:"status"`
+	Prompt     string    `json:"prompt"`
+	ModelName  string    `json:"model_name"`
+	Rounds     int       `json:"rounds"`
+	DurationMs int       `json:"duration_ms"`
+	Output     string    `json:"output"`
+	ErrorMsg   string    `json:"error_msg,omitempty"`
+	CreatedBy  string    `json:"created_by"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// TestTraceListResult 单专家试跑历史游标分页结果；Items 恒非 nil。
+type TestTraceListResult struct {
+	Items      []TestTraceSummarySchema `json:"items"`
+	Limit      int                      `json:"limit"`
+	HasMore    bool                     `json:"has_more"`
+	NextCursor string                   `json:"next_cursor"`
+}
+
+// GetTestTraceReq 单专家试跑详情请求（校验 traceId 归属 agentId 防越权）。
+type GetTestTraceReq struct {
+	AgentID uint64 `uri:"id" binding:"required"`
+	TraceID uint64 `uri:"traceId" binding:"required"`
+}
+
+// Validate 校验路径 id 与 traceId 均非零。
+func (r GetTestTraceReq) Validate() error {
+	if r.AgentID == 0 {
+		return fmt.Errorf("agent_id 必填")
+	}
+	if r.TraceID == 0 {
+		return fmt.Errorf("trace_id 必填")
+	}
+	return nil
+}
+
+// TestTraceDetailSchema 单专家试跑详情响应（含完整 events 时间线）。
+type TestTraceDetailSchema struct {
+	TestTraceSummarySchema
+	Events []TraceEventSchema `json:"events"`
 }
