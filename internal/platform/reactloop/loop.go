@@ -331,6 +331,7 @@ type preparedCall struct {
 	hookCtx       context.Context
 	executedHooks int
 	shortCircuit  bool
+	cached        bool
 	result        tool.ToolResult
 }
 
@@ -359,6 +360,7 @@ func preflightTools(ctx context.Context, views []CallView, hooks []tool.ToolHook
 		hookCtx := ctx
 		executed := 0
 		short := false
+		cached := false
 		var shortRes tool.ToolResult
 		for _, hk := range hooks {
 			if hk == nil {
@@ -391,8 +393,12 @@ func preflightTools(ctx context.Context, views []CallView, hooks []tool.ToolHook
 					hookCtx = nextCtx
 				}
 				executed++
+				if dec.CachedResult != nil {
+					cached = true
+					shortRes = *dec.CachedResult
+				}
 			}
-			if short {
+			if short || cached {
 				break
 			}
 		}
@@ -401,6 +407,7 @@ func preflightTools(ctx context.Context, views []CallView, hooks []tool.ToolHook
 			hookCtx:       hookCtx,
 			executedHooks: executed,
 			shortCircuit:  short,
+			cached:        cached,
 			result:        shortRes,
 		}
 	}
@@ -413,13 +420,18 @@ func runPreparedCall(reg *tool.Registry, p preparedCall, hooks []tool.ToolHook, 
 	if p.shortCircuit {
 		return p.result
 	}
-	toolCtx := p.hookCtx
-	var cancel context.CancelFunc
-	if timeout > 0 {
-		toolCtx, cancel = context.WithTimeout(p.hookCtx, timeout)
-		defer cancel()
+	var result tool.ToolResult
+	if p.cached {
+		result = p.result
+	} else {
+		toolCtx := p.hookCtx
+		var cancel context.CancelFunc
+		if timeout > 0 {
+			toolCtx, cancel = context.WithTimeout(p.hookCtx, timeout)
+			defer cancel()
+		}
+		result = reg.Invoke(toolCtx, p.view.Call)
 	}
-	result := reg.Invoke(toolCtx, p.view.Call)
 	// 按洋葱模型逆序调用已通过的 AfterExecute（让后置护栏如 Evidence 落盘看到完整原始输出）。
 	if p.executedHooks > 0 {
 		applied := 0

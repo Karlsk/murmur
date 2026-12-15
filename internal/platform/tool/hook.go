@@ -20,6 +20,9 @@ type HookDecision struct {
 	Reason    string
 	RiskLevel string
 	RuleID    uint64
+	// CachedResult 非 nil 且 Action == HookAllow 时表示只读缓存命中：
+	// reactloop 跳过 reg.Invoke，但仍逆序调用已通过 Hook 的 AfterExecute（落盘 Evidence 与注入头部）。
+	CachedResult *ToolResult
 }
 
 // ToolHook 定义工具执行前/后双向拦截协议（洋葱模型：BeforeExecute 正序、AfterExecute 逆序）。

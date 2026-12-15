@@ -1046,6 +1046,54 @@ func TestRunToolHooks_ApprovalTimeoutIsolation(t *testing.T) {
 	assert.Equal(t, "ok", rec.toolResults[0].Content)
 }
 
+func TestRunToolHooks_CachedResultSkipsInvokeRunsAfter(t *testing.T) {
+	var invoked bool
+	var afterSaw string
+	cacheHook := &testToolHook{
+		before: func(ctx context.Context, tc tool.ToolCall, _ map[string]any) (context.Context, tool.HookDecision, error) {
+			return ctx, tool.HookDecision{
+				Action: tool.HookAllow,
+				CachedResult: &tool.ToolResult{
+					CallID:  tc.ID,
+					Name:    tc.Name,
+					Content: "cached-bgp-output",
+				},
+			}, nil
+		},
+		after: func(_ context.Context, _ tool.ToolCall, _ map[string]any, res tool.ToolResult) tool.ToolResult {
+			afterSaw = res.Content
+			res.Content = "[evidence_id: ev_cached]\n" + res.Content
+			return res
+		},
+	}
+	src := &fnSource{
+		defs: []tool.ToolDef{testToolDef("s1__show_bgp")},
+		invoke: func(_ context.Context, c tool.ToolCall) tool.ToolResult {
+			invoked = true
+			return tool.ToolResult{CallID: c.ID, Name: c.Name, Content: "live-output"}
+		},
+	}
+	up := &stubUpstream{gen: func(call int) (*schema.Message, error) {
+		if call == 1 {
+			return genMsg("", []schema.ToolCall{{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "s1__show_bgp", Arguments: `{}`}}}, 5, 0, "tool_calls"), nil
+		}
+		return genMsg("done", nil, 5, 2, "stop"), nil
+	}}
+	reg, err := tool.NewRegistry(context.Background(), src)
+	require.NoError(t, err)
+	rec := &recorder{}
+
+	res, err := Run(context.Background(), newTestClient(up), reg,
+		[]llm.Message{{Role: llm.RoleUser, Content: "q"}},
+		testOpts(reg.Defs()), Config{ToolHooks: []tool.ToolHook{cacheHook}}, rec.hooks())
+	require.NoError(t, err)
+	assert.Equal(t, "done", res.Content)
+	assert.False(t, invoked, "缓存命中必须跳过底层 reg.Invoke")
+	assert.Equal(t, "cached-bgp-output", afterSaw, "AfterExecute 仍须执行以落盘 Evidence 并注入头部")
+	require.Len(t, rec.toolResults, 1)
+	assert.Equal(t, "[evidence_id: ev_cached]\ncached-bgp-output", rec.toolResults[0].Content)
+}
+
 // ---- swarm-phase1 spec 01 US4：停滞检测双模式与流中途断连应用层重试 ----
 
 func TestRunStallNudge_WithProgressTools(t *testing.T) {
