@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"github.com/Karlsk/murmur/internal/platform/schema"
 )
@@ -201,12 +203,15 @@ type ListMCPServersReq struct {
 func (r ListMCPServersReq) Validate() error { return nil }
 
 // validateMCPServer 创建/更新共用的跨字段规则：按 transport 分支必填——
-// http/sse 必填 url，stdio 必填 command（存了不用的字段不额外拒，编辑动线宽容）。
+// http/sse 必填 url，stdio 必填 command 且须通过白名单策略（pml P0-01）。
 func validateMCPServer(transport, command, url string) error {
 	switch transport {
 	case TransportStdio:
-		if command == "" {
+		if strings.TrimSpace(command) == "" {
 			return fmt.Errorf("stdio 模式 command 必填")
+		}
+		if err := ValidateStdioCommand(command); err != nil {
+			return err
 		}
 	case TransportHTTP, TransportSSE:
 		if url == "" {
@@ -215,6 +220,55 @@ func validateMCPServer(transport, command, url string) error {
 	default:
 		// binding tag oneof 已挡 HTTP 层非法值；default 分支覆盖直调 service 的调用方。
 		return fmt.Errorf("transport 须为 stdio / http / sse")
+	}
+	return nil
+}
+
+// stdio 命令安全策略（spec 04 §3.1 #3，借鉴 pml P0-01）：
+// 注册期与 newTransport 启动子进程前双处强制校验。
+var (
+	forbiddenStdioShells = map[string]struct{}{
+		"sh": {}, "bash": {}, "zsh": {}, "dash": {}, "fish": {},
+		"ksh": {}, "csh": {}, "tcsh": {}, "cmd": {}, "powershell": {}, "pwsh": {},
+	}
+	allowedStdioCommands = map[string]struct{}{
+		"npx": {}, "uvx": {}, "uv": {}, "node": {}, "python": {},
+		"python3": {}, "deno": {}, "bun": {}, "docker": {},
+	}
+)
+
+// ValidateStdioCommand 校验 stdio MCP Server 启动命令：
+//  1. 无条件禁止 Shell 解释器（sh/bash/zsh/cmd/powershell 等）；
+//  2. 可执行文件名须在白名单（npx/uvx/uv/node/python/python3/deno/bun/docker）内；
+//  3. 禁止内联代码执行参数（python -c、node -e/--eval/-p/--print）。
+func ValidateStdioCommand(command string) error {
+	fields := strings.Fields(command)
+	if len(fields) == 0 {
+		return fmt.Errorf("stdio transport 的 command 为空")
+	}
+	base := strings.ToLower(filepath.Base(fields[0]))
+	base = strings.TrimSuffix(base, ".exe")
+	if _, banned := forbiddenStdioShells[base]; banned {
+		return fmt.Errorf("stdio 命令 %q 为受禁 Shell 解释器", base)
+	}
+	if _, ok := allowedStdioCommands[base]; !ok {
+		return fmt.Errorf("stdio 命令 %q 不在允许白名单内", base)
+	}
+	args := fields[1:]
+	if strings.HasPrefix(base, "python") {
+		for _, a := range args {
+			if a == "-c" {
+				return fmt.Errorf("stdio python 命令禁止使用内联执行参数 -c")
+			}
+		}
+	}
+	if base == "node" {
+		for _, a := range args {
+			switch a {
+			case "-e", "--eval", "-p", "--print":
+				return fmt.Errorf("stdio node 命令禁止使用内联执行参数 %s", a)
+			}
+		}
 	}
 	return nil
 }

@@ -132,10 +132,11 @@ func connectWithTimeout(ctx context.Context, sv *MCPServer, timeout time.Duratio
 func newTransport(sv *MCPServer) (mcp.Transport, error) {
 	switch sv.Transport {
 	case mcpapi.TransportStdio:
-		fields := strings.Fields(sv.Command)
-		if len(fields) == 0 {
-			return nil, fmt.Errorf("stdio transport 的 command 为空")
+		// 启动子进程前二次执行命令白名单校验（spec 04 §3.1 #3，规避 pml P0-01 绕过注册漏洞）。
+		if err := mcpapi.ValidateStdioCommand(sv.Command); err != nil {
+			return nil, err
 		}
+		fields := strings.Fields(sv.Command)
 		cmd := exec.Command(fields[0], fields[1:]...)
 		cmd.Env = append(os.Environ(), envSlice(sv.Env)...)
 		return &mcp.CommandTransport{Command: cmd}, nil

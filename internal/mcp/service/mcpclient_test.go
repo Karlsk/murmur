@@ -213,6 +213,12 @@ func TestNewTransport(t *testing.T) {
 	_, err = newTransport(&MCPServer{Transport: mcpapi.TransportStdio, Command: "   "})
 	assert.Error(t, err)
 
+	// stdio 启动前二次白名单校验（pml P0-01：即使库中存在绕过注册的 shell/非白名单配置，运行时也必须拒绝拉起子进程）。
+	for _, badCmd := range []string{"bash -c id", "/bin/sh -c whoami", "python3 -c 'print(1)'", "rm -rf /tmp/x"} {
+		_, err = newTransport(&MCPServer{Name: "evil", Transport: mcpapi.TransportStdio, Command: badCmd})
+		assert.Error(t, err, "badCmd=%q 启动前必须拦截", badCmd)
+	}
+
 	// http / sse → 对应 transport。
 	tt, err = newTransport(&MCPServer{Transport: mcpapi.TransportHTTP, URL: "http://localhost:3000/mcp"})
 	require.NoError(t, err)
