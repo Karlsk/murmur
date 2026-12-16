@@ -28,7 +28,7 @@ import (
 var workflowTimeout = 5 * time.Minute
 
 // errWorkflowTimeout WithTimeoutCause 的 cause 哨兵：context.Cause 命中它即判
-//「总时长超限」（环境限制类 500）；调用方取消 / 其他 cause 不归一。
+// 「总时长超限」（环境限制类 500）；调用方取消 / 其他 cause 不归一。
 var errWorkflowTimeout = errors.New("workflow execution exceeded overall timeout")
 
 // runStatusSucceeded / runStatusFailed 轨迹状态（无 RUNNING 态——append-only 收尾
@@ -74,6 +74,22 @@ func wrapTraceJSON(m map[string]string) string {
 	return string(b)
 }
 
+// nestDepthKey ctx 嵌套深度传递键（spec 05）：防止 workflow → react 节点 → wf__self
+// 跨 Execute 入口重置深度导致无限递归。顶层缺省 0；walk 将当前 ec.depth 注入子节点 ctx；
+// toolsource.Invoke 递增加 1 并在超 maxNestLevel 时前置拒绝。
+type nestDepthKey struct{}
+
+func withNestDepth(ctx context.Context, depth int) context.Context {
+	return context.WithValue(ctx, nestDepthKey{}, depth)
+}
+
+func nestDepthFrom(ctx context.Context) int {
+	if d, ok := ctx.Value(nestDepthKey{}).(int); ok && d > 0 {
+		return d
+	}
+	return 0
+}
+
 // Execute 实现 workflowapi.WorkflowService.Execute。错误语义（O4）：图缺陷 400 /
 // 环境限制 WORKFLOW_EXECUTION_FAILED 500 / 下游哨兵透传——分类在 executor 与游走
 // 层完成，此处仅做超时归一；失败时返回 err 的同时失败轨迹已照写。
@@ -86,8 +102,9 @@ func (s *workflowService) Execute(ctx context.Context, req workflowapi.ExecuteWo
 	}
 
 	// ② 把关节点：正式运行仅 published；?trial=true 放开 draft / disabled（状态机
-	// 唯一例外，O3）。文案区分两态（前端提示作者 publish 或重新启用）。
-	if wf.Status != string(workflowapi.StatusPublished) && !req.Trial {
+	// 唯一例外，O3）。工具触发（TriggerSource=="tool"，spec 05）严禁 Trial 放行且仅允许 task 型。
+	isToolTrigger := req.TriggerSource == "tool"
+	if wf.Status != string(workflowapi.StatusPublished) && (!req.Trial || isToolTrigger) {
 		switch wf.Status {
 		case string(workflowapi.StatusDraft):
 			return nil, fmt.Errorf("%w: workflow is draft, publish it first or run with ?trial=true",
@@ -97,6 +114,10 @@ func (s *workflowService) Execute(ctx context.Context, req workflowapi.ExecuteWo
 		default:
 			return nil, fmt.Errorf("%w: workflow status is %s", workflowapi.ErrWorkflowNotPublished, wf.Status)
 		}
+	}
+	if isToolTrigger && wf.Type != string(workflowapi.WorkflowTypeTask) {
+		return nil, fmt.Errorf("%w: workflow %d type is %q, only task workflow can run as tool",
+			errs.ErrValidationFailed, wf.ID, wf.Type)
 	}
 
 	// ③ 游走：总时长上限包住全过程（含 llm 重试在内的全部节点）。
@@ -115,8 +136,9 @@ func (s *workflowService) Execute(ctx context.Context, req workflowapi.ExecuteWo
 
 	started := time.Now()
 	ec := newExecContext(input)
+	ec.depth = nestDepthFrom(ctx)
 	ec.outputTypes = outputTypeMap(wf.OutputSchema) // spec 018 R4：end 映射模式值处理依据
-	ec.trial = req.Trial // 嵌套透传（spec 08）：子把关 trial 跟随、子 run 引用透传
+	ec.trial = req.Trial && !isToolTrigger          // 嵌套透传（spec 08）：子把关 trial 跟随；tool 触发恒 false
 	ec.conversationID = req.ConversationID
 	ec.messageID = req.MessageID
 	outcome, execErr := s.walk(ctx, wf, nodes, edges, ec)
@@ -135,11 +157,15 @@ func (s *workflowService) Execute(ctx context.Context, req workflowapi.ExecuteWo
 	// 写入脱钩请求 ctx：调用方断连不能丢轨迹。写入失败降级（O7 ③）：重试恰好一次，
 	// 仍败则结果照返、RunID 置空、ERROR 日志带 trace_id——轨迹可丢，执行结果不可丢。
 	writeCtx := context.WithoutCancel(ctx)
-	meta := runMeta{trigger: "console", trial: req.Trial, conversationID: req.ConversationID,
-		messageID: req.MessageID, input: input}
-	if req.ConversationID != nil {
-		meta.trigger = "chat" // 进程内调用方（FR1 下游消费者；O7b trigger 显式传参）
+	trigger := req.TriggerSource
+	if trigger == "" {
+		trigger = "console"
+		if req.ConversationID != nil {
+			trigger = "chat" // 进程内调用方（FR1 下游消费者；O7b trigger 显式传参）
+		}
 	}
+	meta := runMeta{trigger: trigger, trial: ec.trial, conversationID: req.ConversationID,
+		messageID: req.MessageID, input: input}
 	run := s.buildRun(writeCtx, meta, wf, started, outcome, execErr)
 	nodeRuns := buildNodeRuns(ec) // RunID 由 store 事务内 INSERT RETURNING 后回填
 	runID := ""
@@ -195,6 +221,8 @@ func (s *workflowService) walk(ctx context.Context, wf *Workflow, nodes []Workfl
 		edgesBySource[e.SourceNodeKey] = append(edgesBySource[e.SourceNodeKey], e)
 	}
 
+	// 深度随 ctx 向下传递：图内 react 节点或其他扩展工具可感知当前嵌套层级（spec 05）。
+	walkCtx := withNestDepth(ctx, ec.depth)
 	current := wf.StartNodeKey
 	out := ""
 	for current != "" {
@@ -211,7 +239,7 @@ func (s *workflowService) walk(ctx context.Context, wf *Workflow, nodes []Workfl
 		}
 		nodeStart := time.Now()
 		ec.pendingIn = nil // 防御清零：入参摘要按节点一一对应
-		out, err = s.exec.runNode(ctx, current, cfg, ec)
+		out, err = s.exec.runNode(walkCtx, current, cfg, ec)
 		if err != nil {
 			if errors.Is(context.Cause(ctx), errWorkflowTimeout) {
 				err = fmt.Errorf("%w: %v", workflowapi.ErrWorkflowExecutionFailed, err) // O5 归一
@@ -265,7 +293,7 @@ func (s *workflowService) buildRun(ctx context.Context, meta runMeta,
 		MessageID:      meta.messageID,
 		Status:         outcome.status,
 		Input:          wrapTraceJSON(map[string]string{"input": meta.input}), // jsonb 对象（db_model §12「执行入参（截断后）」）
-		Output:         truncateUTF8(outcome.output, maxTraceValueBytes), // text 列：截断无标记容器
+		Output:         truncateUTF8(outcome.output, maxTraceValueBytes),      // text 列：截断无标记容器
 		ErrorNode:      outcome.errorNode,
 		DurationMs:     int(time.Since(started).Milliseconds()),
 		StartedAt:      started,
@@ -322,7 +350,7 @@ type childResult struct {
 
 // executeChild 递归执行子工作流（spec 08 §4.3 / FR5-FR8）：深度兜底（先于一切 IO，
 // 存量图被并发删改 / 保存期漏网兜底）→ 三查加载子图（404 哨兵透传，FR10）→ 子把关
-//（trial 跟随父，正式须 published，FR7）→ 每层自包 5min（O8）→ 按子 input_schema 组装
+// （trial 跟随父，正式须 published，FR7）→ 每层自包 5min（O8）→ 按子 input_schema 组装
 // JSON 文本入参 → 子池全新起步游走（父子仅经 input/output 通信）→ 终稿过 output_schema
 // 校验（FR9）→ 子 run 行独立落库（trigger_source='workflow'、引用透传、写入降级重试
 // 一次）。同 goroutine 共享父 ctx：调用方断连整链取消。
@@ -523,7 +551,7 @@ func normalizeInputJSON(input string, fields []workflowapi.SchemaField) string {
 
 // outputTypeMap 图级 output_schema → 字段名到声明类型表（spec 018 R4）：Execute /
 // executeChild 装配进 execContext，end 节点映射模式按声明类型处理值。解析失败置 nil
-//（fail-open——存量 schema 损坏走「可解析 JSON 则原样」回退，不阻断执行）。
+// （fail-open——存量 schema 损坏走「可解析 JSON 则原样」回退，不阻断执行）。
 func outputTypeMap(schemaText *string) map[string]string {
 	fields, err := schemaFields(schemaText)
 	if err != nil {

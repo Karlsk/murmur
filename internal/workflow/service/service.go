@@ -33,6 +33,8 @@ type Store interface {
 	Create(ctx context.Context, wf *Workflow, nodes []WorkflowNode, edges []WorkflowEdge) error
 	// GetByID 按主键查；未找到原样上抛 gorm.ErrRecordNotFound（翻译归 service，spec 04）。
 	GetByID(ctx context.Context, id uint64) (*Workflow, error)
+	// ListByIDs 按主键批量查工作流元数据（spec 05 虚拟工具惰性加载，只查 workflows 显式列；空切片零 SQL）。
+	ListByIDs(ctx context.Context, ids []uint64) ([]Workflow, error)
 	// List 行 + 精确 total（极小静态表，接口规范 B 模式允许 OFFSET 与精确 COUNT）。
 	List(ctx context.Context, offset, limit int) ([]Workflow, int64, error)
 	// ReplaceGraph 整图替换单事务：UPDATE workflows（affected=0 → false，service 翻译 404）
@@ -79,7 +81,7 @@ type cacheManager interface {
 
 // workflowService 实现 workflowapi.WorkflowService。
 type workflowService struct {
-	store  Store                        // spec 03 接口，store 包实现
+	store  Store                       // spec 03 接口，store 包实现
 	models providerapi.ModelService    // llm 节点 model_id 存在性预检 + 执行期 ResolveLLMConfig
 	kbs    ragapi.KnowledgeBaseService // knowledge_retrieval 节点 KB 预检 + 执行期检索
 	cache  cacheManager
@@ -190,15 +192,15 @@ func toSummarySchema(wf *Workflow) (workflowapi.WorkflowSummarySchema, error) {
 		return workflowapi.WorkflowSummarySchema{}, fmt.Errorf("workflow %d output_schema: %w", wf.ID, err)
 	}
 	return workflowapi.WorkflowSummarySchema{
-		ID:          strconv.FormatUint(wf.ID, 10),
-		Name:        wf.Name,
-		Description: wf.Description,
-		Type:        wf.Type,
-		Status:      wf.Status,
-		InputSchema: in,
+		ID:           strconv.FormatUint(wf.ID, 10),
+		Name:         wf.Name,
+		Description:  wf.Description,
+		Type:         wf.Type,
+		Status:       wf.Status,
+		InputSchema:  in,
 		OutputSchema: out,
-		CreatedAt:   wf.CreatedAt,
-		UpdatedAt:   wf.UpdatedAt,
+		CreatedAt:    wf.CreatedAt,
+		UpdatedAt:    wf.UpdatedAt,
 	}, nil
 }
 
@@ -372,11 +374,11 @@ const maxNestLevel = 2
 
 // validateNesting R11 保存期嵌套校验（spec 08 §4.2，Create / Update 整图提交共用），
 // 对图中每个 sub-workflow 节点：① workflow_id 存在（store 直查）② 被引必须 task 型
-//（嵌套矩阵 O3：父型不限、目标仅 task）③ 自嵌禁止 ④ 沿被引图引用链 DFS——链上出现
+// （嵌套矩阵 O3：父型不限、目标仅 task）③ 自嵌禁止 ④ 沿被引图引用链 DFS——链上出现
 // 被保存图自身 id 即环拒绝 ⑤ 链深 ≤ maxNestLevel ⑥ inputs 键集覆盖（required ⊆
 // 映射键 ⊆ 声明字段名；子图无 schema 回退恰 {input}）。并发互引竞态窗口接受（单管理
 // 员内部规模），执行期深度兜底（FR4）。selfID：Update 为被保存图 id；Create 为 0
-//（创建时尚无 id，自嵌不可能；执行期引用已删图 fail-fast 归 FR10）。
+// （创建时尚无 id，自嵌不可能；执行期引用已删图 fail-fast 归 FR10）。
 func (s *workflowService) validateNesting(ctx context.Context, selfID uint64, nodes []workflowapi.NodeReq) error {
 	for _, n := range nodes {
 		if n.Type != workflowapi.NodeWorkflow {
@@ -769,7 +771,7 @@ func (s *workflowService) Update(ctx context.Context, req workflowapi.UpdateWork
 }
 
 // Delete：store.Delete 硬删（nodes / edges 由 FK CASCADE 清理）；被 agent 绑定
-//（agents.workflow_id FK RESTRICT → 23503）→ ErrWorkflowInUse 挡删；affected=0 →
+// （agents.workflow_id FK RESTRICT → 23503）→ ErrWorkflowInUse 挡删；affected=0 →
 // 404 哨兵。成功后 evict 删 key。
 // 错误：workflowapi.ErrWorkflowNotFound、workflowapi.ErrWorkflowInUse。
 func (s *workflowService) Delete(ctx context.Context, req workflowapi.DeleteWorkflowReq) error {
@@ -904,22 +906,22 @@ func (s *workflowService) GetRun(ctx context.Context, req workflowapi.GetRunReq)
 // 如实到前端）；nodes 空时 make 兜底为 [] 非 nil（空值约定，D5）。
 func toRunDetail(r *WorkflowRun, nodeRuns []WorkflowNodeRun) *workflowapi.RunDetailSchema {
 	d := &workflowapi.RunDetailSchema{
-		ID:            strconv.FormatUint(r.ID, 10),
-		Status:        r.Status,
-		TriggerSource: r.TriggerSource,
-		IsTrial:       r.IsTrial,
+		ID:             strconv.FormatUint(r.ID, 10),
+		Status:         r.Status,
+		TriggerSource:  r.TriggerSource,
+		IsTrial:        r.IsTrial,
 		ConversationID: idToStringPtr(r.ConversationID),
-		MessageID:     idToStringPtr(r.MessageID),
-		TraceID:       r.TraceID,
-		ParentRunID:   idToStringPtr(r.ParentRunID),
-		Input:         r.Input,
-		Output:        r.Output,
-		ErrorNode:     r.ErrorNode,
-		ErrorMsg:      r.ErrorMsg,
-		DurationMs:    r.DurationMs,
-		StartedAt:     r.StartedAt,
-		CreatedAt:     r.CreatedAt,
-		Nodes:         make([]workflowapi.NodeRunSchema, 0, len(nodeRuns)),
+		MessageID:      idToStringPtr(r.MessageID),
+		TraceID:        r.TraceID,
+		ParentRunID:    idToStringPtr(r.ParentRunID),
+		Input:          r.Input,
+		Output:         r.Output,
+		ErrorNode:      r.ErrorNode,
+		ErrorMsg:       r.ErrorMsg,
+		DurationMs:     r.DurationMs,
+		StartedAt:      r.StartedAt,
+		CreatedAt:      r.CreatedAt,
+		Nodes:          make([]workflowapi.NodeRunSchema, 0, len(nodeRuns)),
 	}
 	for i := range nodeRuns {
 		d.Nodes = append(d.Nodes, toNodeRun(nodeRuns[i]))

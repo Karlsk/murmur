@@ -3,7 +3,11 @@
 // 实现在 service 包（spec 03/04/06），由组合根注入 handler 与上游模块（chat 触发执行走本接口）。
 package api
 
-import "context"
+import (
+	"context"
+
+	"github.com/Karlsk/murmur/internal/platform/tool"
+)
 
 // WorkflowService 是 workflow 模块对外的唯一接口。方法签名固定
 // (ctx context.Context, req XxxReq) (*XxxSchema, error)。
@@ -57,4 +61,9 @@ type WorkflowService interface {
 	// 执行序（seq ASC）的节点轨迹。run 不存在与属于其他工作流同判 404（不泄露
 	// 存在性）。错误：ErrRunNotFound（404）。
 	GetRun(ctx context.Context, req GetRunReq) (*RunDetailSchema, error)
+
+	// ToolSourceFor 将已发布的 task 型工作流包装为统一工具来源（platform/tool.Source，
+	// swarm-phase1 spec 05）。工厂方法零 IO；真实查询在 Tools/Invoke 惰性发生，
+	// 仅放行 status == published && type == task。
+	ToolSourceFor(workflowIDs []uint64) tool.Source
 }

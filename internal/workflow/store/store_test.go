@@ -108,6 +108,48 @@ func TestGetByIDNotFound(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
+const listWorkflowsByIDsSQL = `SELECT id, name, description, start_node_key, status, type, input_schema, output_schema, created_at, updated_at FROM "workflows" WHERE id IN ($1,$2)`
+
+func TestListByIDs(t *testing.T) {
+	t.Run("空切片零 SQL", func(t *testing.T) {
+		db, mock := newMockDB(t)
+		s := New(db)
+		items, err := s.ListByIDs(context.Background(), nil)
+		require.NoError(t, err)
+		assert.Empty(t, items)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("显式列批量查询（缺失 ID 静默忽略）", func(t *testing.T) {
+		db, mock := newMockDB(t)
+		s := New(db)
+		now := time.Now()
+		mock.ExpectQuery(regexp.QuoteMeta(listWorkflowsByIDsSQL)).
+			WithArgs(uint64(10), uint64(99)).
+			WillReturnRows(workflowRows(wvals(10, "巡检", "start", "published", "task", now)))
+
+		items, err := s.ListByIDs(context.Background(), []uint64{10, 99})
+		require.NoError(t, err)
+		require.Len(t, items, 1)
+		assert.Equal(t, uint64(10), items[0].ID)
+		assert.Equal(t, "task", items[0].Type)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("DB 错误原样上抛", func(t *testing.T) {
+		db, mock := newMockDB(t)
+		s := New(db)
+		boom := errors.New("connection lost")
+		mock.ExpectQuery(regexp.QuoteMeta(listWorkflowsByIDsSQL)).
+			WithArgs(uint64(1), uint64(2)).
+			WillReturnError(boom)
+
+		_, err := s.ListByIDs(context.Background(), []uint64{1, 2})
+		assert.ErrorIs(t, err, boom)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
 const listNodesSQL = `SELECT id, workflow_id, node_key, type, name, config, created_at FROM "workflow_nodes" WHERE workflow_id = $1 ORDER BY id`
 
 const listEdgesSQL = `SELECT id, workflow_id, source_node_key, target_node_key, condition, created_at FROM "workflow_edges" WHERE workflow_id = $1 ORDER BY id`
@@ -174,7 +216,7 @@ func TestList(t *testing.T) {
 	assert.Len(t, items, 2)
 	assert.Equal(t, int64(2), total)
 	assert.Equal(t, uint64(2), items[0].ID) // 最近编辑在前（updated_at DESC, id DESC）
-	assert.Equal(t, "task", items[0].Type,  "分型随列表行回读（摘要组装消费）")
+	assert.Equal(t, "task", items[0].Type, "分型随列表行回读（摘要组装消费）")
 	assert.Equal(t, "chat", items[1].Type)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }

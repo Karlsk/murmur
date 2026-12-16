@@ -18,17 +18,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	providerapi "github.com/Karlsk/murmur/internal/provider/api"
-	ragapi "github.com/Karlsk/murmur/internal/rag/api"
 	"github.com/Karlsk/murmur/internal/platform/errs"
 	"github.com/Karlsk/murmur/internal/platform/page"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
+	ragapi "github.com/Karlsk/murmur/internal/rag/api"
 	workflowapi "github.com/Karlsk/murmur/internal/workflow/api"
 )
 
 // ---- 下游 stub（内嵌接口、只覆写 Get，小接口惯例）----
 
 // stubModels 覆写 providerapi.ModelService.Get（llm 节点预检）与 ResolveLLMConfig
-//（执行引擎 callLLM 链）；未覆写的方法沿用内嵌接口 nil 实现（测试只触达声明路径）。
+// （执行引擎 callLLM 链）；未覆写的方法沿用内嵌接口 nil 实现（测试只触达声明路径）。
 type stubModels struct {
 	providerapi.ModelService
 	getFn     func(req providerapi.GetModelReq) (*providerapi.ModelSchema, error)
@@ -58,20 +58,21 @@ func (s *stubKbs) Get(ctx context.Context, req ragapi.GetKnowledgeBaseReq) (*rag
 // stubStore 以函数字段覆写 Store 行为；未设置的字段被调用即 panic（测试只应触达
 // 声明的路径）。seq 按序记录方法名，供「预检失败不动 store」「Del key 时序」断言。
 type stubStore struct {
-	getByIDFn      func(id uint64) (*Workflow, error)
-	listFn         func(offset, limit int) ([]Workflow, int64, error)
-	listNodesFn    func(workflowID uint64) ([]WorkflowNode, error)
-	listEdgesFn    func(workflowID uint64) ([]WorkflowEdge, error)
-	createFn       func(wf *Workflow, nodes []WorkflowNode, edges []WorkflowEdge) error
-	replaceGraphFn func(wf *Workflow, nodes []WorkflowNode, edges []WorkflowEdge) (bool, error)
-	deleteFn       func(id uint64) (bool, error)
-	updateStatusFn func(id uint64, from []string, to string) (bool, error)
-	createRunFn    func(run *WorkflowRun, nodeRuns []WorkflowNodeRun) error
-	deleteRunsFn   func(before time.Time, limit int) (int64, error)
+	getByIDFn            func(id uint64) (*Workflow, error)
+	listByIDsFn          func(ids []uint64) ([]Workflow, error)
+	listFn               func(offset, limit int) ([]Workflow, int64, error)
+	listNodesFn          func(workflowID uint64) ([]WorkflowNode, error)
+	listEdgesFn          func(workflowID uint64) ([]WorkflowEdge, error)
+	createFn             func(wf *Workflow, nodes []WorkflowNode, edges []WorkflowEdge) error
+	replaceGraphFn       func(wf *Workflow, nodes []WorkflowNode, edges []WorkflowEdge) (bool, error)
+	deleteFn             func(id uint64) (bool, error)
+	updateStatusFn       func(id uint64, from []string, to string) (bool, error)
+	createRunFn          func(run *WorkflowRun, nodeRuns []WorkflowNodeRun) error
+	deleteRunsFn         func(before time.Time, limit int) (int64, error)
 	updateParentRunIDsFn func(parentRunID uint64, childRunIDs []uint64) error
-	listRunsFn     func(workflowID uint64, beforeCreatedAt time.Time, beforeID uint64, limit int) ([]WorkflowRun, error)
-	getRunByIDFn   func(workflowID, runID uint64) (*WorkflowRun, error)
-	listNodeRunsFn func(runID uint64) ([]WorkflowNodeRun, error)
+	listRunsFn           func(workflowID uint64, beforeCreatedAt time.Time, beforeID uint64, limit int) ([]WorkflowRun, error)
+	getRunByIDFn         func(workflowID, runID uint64) (*WorkflowRun, error)
+	listNodeRunsFn       func(runID uint64) ([]WorkflowNodeRun, error)
 
 	seq      []string // 调用序列（方法名）
 	lastFrom []string // UpdateStatus 最近一次 from
@@ -92,6 +93,14 @@ type stubStore struct {
 func (s *stubStore) GetByID(ctx context.Context, id uint64) (*Workflow, error) {
 	s.seq = append(s.seq, "getByID")
 	return s.getByIDFn(id)
+}
+
+func (s *stubStore) ListByIDs(ctx context.Context, ids []uint64) ([]Workflow, error) {
+	s.seq = append(s.seq, "listByIDs")
+	if s.listByIDsFn != nil {
+		return s.listByIDsFn(ids)
+	}
+	return nil, nil
 }
 
 func (s *stubStore) List(ctx context.Context, offset, limit int) ([]Workflow, int64, error) {
@@ -477,7 +486,7 @@ func overrideNodeConfig(req workflowapi.UpsertReq, key, config string) workflowa
 // store 路径，预填避免 nil fn panic）。
 func createOkStore() *stubStore {
 	return &stubStore{
-		createFn:  func(wf *Workflow, nodes []WorkflowNode, edges []WorkflowEdge) error { wf.ID = 42; return nil },
+		createFn: func(wf *Workflow, nodes []WorkflowNode, edges []WorkflowEdge) error { wf.ID = 42; return nil },
 		getByIDFn: func(id uint64) (*Workflow, error) {
 			wf := &Workflow{Name: "查单流程", StartNodeKey: "classify", Status: "draft"}
 			wf.ID = id
@@ -616,7 +625,7 @@ func TestCreateConditionLiteralNotScanned(t *testing.T) {
 }
 
 // 纯线性图祖先链正确：a(llm) → b(llm) → c(end)——b 可引 a（直接祖先）、c 可引 a
-//（跨两跳祖先）；反向 a 引 b（下游）拒。
+// （跨两跳祖先）；反向 a 引 b（下游）拒。
 func TestCreateLinearAncestors(t *testing.T) {
 	llmNode := func(key, prompt string) workflowapi.NodeReq {
 		return workflowapi.NodeReq{Key: key, Type: workflowapi.NodeLLM,
@@ -884,7 +893,7 @@ func TestUpdatePrecheckFail(t *testing.T) {
 
 // TestUpdateTypeImmutable Update 携带 type 即拒（spec 08 §4.1，clarify 拍板：同值 /
 // 异值均拒，不比对当前值——分型不可变，换型 = 删了重建）。拒在一切预检前，零 store 访问
-//（防绕过 handler 直调 service 的调用方）。
+// （防绕过 handler 直调 service 的调用方）。
 func TestUpdateTypeImmutable(t *testing.T) {
 	st := &stubStore{}
 	svc := New(st, okModels(), nil, &recordCache{}, nil, nil, nil, nil, false)
@@ -972,6 +981,20 @@ func TestDeleteInUse(t *testing.T) {
 
 	err := svc.Delete(context.Background(), workflowapi.DeleteWorkflowReq{ID: 42})
 	assert.ErrorIs(t, err, workflowapi.ErrWorkflowInUse, "agents FK RESTRICT 23503 → 409 挡删")
+	assert.Empty(t, cm.seq, "删除被挡 DB 未变，不删 key")
+}
+
+func TestDeleteInUseByWorkflowToolBinding(t *testing.T) {
+	// swarm-phase1 spec 05：被 agent_workflow_tools 绑定的 task 型 workflow 删除被
+	// agent_workflow_tools_workflow_id_fkey RESTRICT 挡下（23503）→ ErrWorkflowInUse 409，不删缓存。
+	st := &stubStore{deleteFn: func(id uint64) (bool, error) {
+		return false, &pgconn.PgError{Code: "23503", ConstraintName: "agent_workflow_tools_workflow_id_fkey"}
+	}}
+	cm := &recordCache{}
+	svc := New(st, nil, nil, cm, nil, nil, nil, nil, false)
+
+	err := svc.Delete(context.Background(), workflowapi.DeleteWorkflowReq{ID: 42})
+	assert.ErrorIs(t, err, workflowapi.ErrWorkflowInUse, "agent_workflow_tools FK RESTRICT 23503 → 409 挡删")
 	assert.Empty(t, cm.seq, "删除被挡 DB 未变，不删 key")
 }
 
@@ -1148,8 +1171,8 @@ func TestCreateTaskTypingRoundTrip(t *testing.T) {
 func TestCreateTypingRejects(t *testing.T) {
 	schema := []workflowapi.SchemaField{{Name: "query", Type: "string", Required: true}}
 	tests := []struct {
-		name   string
-		mutate func(*workflowapi.UpsertReq)
+		name     string
+		mutate   func(*workflowapi.UpsertReq)
 		contains string
 	}{
 		{"type 缺失拒", func(r *workflowapi.UpsertReq) { r.Type = "" }, "type"},
@@ -1511,7 +1534,7 @@ func seedRun(t0 time.Time) *WorkflowRun {
 }
 
 // 不存在与跨工作流同判 404（D3）：stub 只有一种 NotFound，语义由 store 双条件保证
-//（service 只做哨兵翻译）；run 未命中不再查轨迹。
+// （service 只做哨兵翻译）；run 未命中不再查轨迹。
 func TestGetRunNotFound(t *testing.T) {
 	st := &stubStore{
 		getRunByIDFn: func(uint64, uint64) (*WorkflowRun, error) {

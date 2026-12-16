@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,14 +29,14 @@ import (
 	"github.com/Karlsk/murmur/internal/platform/llm"
 	"github.com/Karlsk/murmur/internal/platform/reactloop"
 	"github.com/Karlsk/murmur/internal/platform/tool"
-	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 	"github.com/Karlsk/murmur/internal/platform/traceid"
+	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 	workflowapi "github.com/Karlsk/murmur/internal/workflow/api"
 )
 
 // execEnv 一次执行测试的装配：svc 持真实执行器（真 client + fake 上游），store stub
 // 三查回图、CreateRun 记录快照（回填 run.ID=7 模拟 RETURNING）。tools 默认空清单
-//（tool 节点用例在构造后设 defs / invokeFn——ToolSourceFor 执行期惰性调用）。
+// （tool 节点用例在构造后设 defs / invokeFn——ToolSourceFor 执行期惰性调用）。
 type execEnv struct {
 	svc      *workflowService
 	st       *stubStore
@@ -813,7 +815,7 @@ func TestExecuteNestedParentWriteFailSkipsBackfill(t *testing.T) {
 
 // TestNormalizeInputJSON 纯函数表驱动（FR-008 / R5）：合法 JSON 对象补缺失 optional
 // 默认后重序列化（已有字段原文不动）；非合法 JSON / 非对象 / 无可补 → 原文返回
-//（只补默认不新增拒绝，D5 边界）；required 缺失不补（保存期已拒 required+default，
+// （只补默认不新增拒绝，D5 边界）；required 缺失不补（保存期已拒 required+default，
 // 运行期防御同守）。
 func TestNormalizeInputJSON(t *testing.T) {
 	schema := []workflowapi.SchemaField{
@@ -1037,4 +1039,165 @@ func TestExecuteReactRenderMissing(t *testing.T) {
 	assert.Contains(t, err.Error(), "nope")
 	assert.Equal(t, 0, env.streamer.calls)
 	assert.Equal(t, 0, env.tools.calls, "渲染先于 mcp 交互")
+}
+
+// ---- spec 05：TriggerSource 透传、tool 把关与 ctx 递归深度控制 ----
+
+func TestExecuteTriggerSourceAndToolGuards(t *testing.T) {
+	t.Run("显式 TriggerSource=tool 优先于 ConversationID 推断", func(t *testing.T) {
+		g := echoTaskGraph(40, "t40", "d", "published", "task", nil, `{{input}}`)
+		env := newNestedEnv(t, map[uint64]*graphSnapshot{40: g}, singleGen("unused"))
+		convID := uint64(88)
+		res, err := env.svc.Execute(context.Background(), workflowapi.ExecuteWorkflowReq{
+			ID:             40,
+			Input:          "hello",
+			ConversationID: &convID,
+			TriggerSource:  "tool",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "hello", res.Output)
+		require.Len(t, env.runs, 1)
+		assert.Equal(t, "tool", env.runs[0].TriggerSource)
+	})
+
+	t.Run("TriggerSource=tool 绝不接受 Trial 放行 draft", func(t *testing.T) {
+		g := echoTaskGraph(41, "t41", "d", "draft", "task", nil, `{{input}}`)
+		env := newNestedEnv(t, map[uint64]*graphSnapshot{41: g}, singleGen("unused"))
+		_, err := env.svc.Execute(context.Background(), workflowapi.ExecuteWorkflowReq{
+			ID:            41,
+			Input:         "hello",
+			Trial:         true,
+			TriggerSource: "tool",
+		})
+		require.ErrorIs(t, err, workflowapi.ErrWorkflowNotPublished)
+		assert.Empty(t, env.runs)
+	})
+
+	t.Run("TriggerSource=tool 拒绝非 task 类型", func(t *testing.T) {
+		g := echoTaskGraph(42, "c42", "d", "published", "chat", nil, `{{input}}`)
+		env := newNestedEnv(t, map[uint64]*graphSnapshot{42: g}, singleGen("unused"))
+		_, err := env.svc.Execute(context.Background(), workflowapi.ExecuteWorkflowReq{
+			ID:            42,
+			Input:         "hello",
+			TriggerSource: "tool",
+		})
+		require.ErrorIs(t, err, errs.ErrValidationFailed)
+		assert.Empty(t, env.runs)
+	})
+}
+
+// dynamicToolFactory 允许在测试中将 Workflow 自己的 ToolSourceFor 挂进 react 节点，
+// 真实复现 workflow -> react 节点 -> wf__self 自递归与间接回环。
+type dynamicToolFactory struct {
+	fn func(req mcpapi.ToolSourceReq) tool.Source
+}
+
+func (f *dynamicToolFactory) ToolSourceFor(req mcpapi.ToolSourceReq) tool.Source {
+	return f.fn(req)
+}
+
+func TestExecuteReactSelfRecursionStoppedByDepth(t *testing.T) {
+	// 图 50（task）内含 react 节点，每轮尝试调用 wf__50 自递归；
+	// 顶层 depth=0 -> 第 1 次 tool depth=1 -> 第 2 次 tool depth=2 -> 第 3 次 tool depth=3 被拒返回 IsError，
+	// 随后 LLM 收到 IsError 输出终答。整个过程不得无限递归，且第 3 次不增加任何 run。
+	wf50Row := &Workflow{
+		Name:         "self-loop",
+		Description:  "self",
+		StartNodeKey: "agent",
+		Status:       "published",
+		Type:         "task",
+	}
+	wf50Row.ID = 50
+	wf50 := &graphSnapshot{
+		wf: wf50Row,
+		nodes: []WorkflowNode{
+			{NodeKey: "agent", Type: string(workflowapi.NodeReact), Config: `{"model_id":"3","prompt":"{{input}}","tool_ids":[1],"max_rounds":3}`},
+		},
+	}
+	graphs := map[uint64]*graphSnapshot{50: wf50}
+	var toolErrSeen bool
+	st := &stubStore{}
+	st.getByIDFn = func(id uint64) (*Workflow, error) {
+		g := graphs[id]
+		wf := *g.wf
+		return &wf, nil
+	}
+	st.listByIDsFn = func(ids []uint64) ([]Workflow, error) {
+		return []Workflow{*wf50.wf}, nil
+	}
+	st.listNodesFn = func(id uint64) ([]WorkflowNode, error) { return graphs[id].nodes, nil }
+	st.listEdgesFn = func(id uint64) ([]WorkflowEdge, error) { return nil, nil }
+	var runs []*WorkflowRun
+	st.createRunFn = func(run *WorkflowRun, _ []WorkflowNodeRun) error {
+		run.ID = uint64(len(runs) + 1)
+		runs = append(runs, run)
+		return nil
+	}
+	st.updateParentRunIDsFn = func(uint64, []uint64) error { return nil }
+
+	var svc *workflowService
+	var streamer *genStreamer
+	streamer = &genStreamer{gen: func(_ context.Context, _ int) (*schema.Message, error) {
+		msgs := streamer.lastMsgs()
+		last := msgs[len(msgs)-1]
+		if last.Role == schema.Tool {
+			if strings.Contains(last.Content, "深度") {
+				toolErrSeen = true
+			}
+			return reactFinalMsg("done:" + last.Content), nil
+		}
+		return &schema.Message{
+			Role: schema.Assistant,
+			ToolCalls: []schema.ToolCall{
+				{ID: "tc1", Function: schema.FunctionCall{Name: "wf__50", Arguments: `{"input":"next"}`}},
+			},
+		}, nil
+	}}
+	cli := llm.NewClient("p", fastProfile(), streamer)
+	tf := &dynamicToolFactory{fn: func(_ mcpapi.ToolSourceReq) tool.Source {
+		return svc.ToolSourceFor([]uint64{50})
+	}}
+	models := &stubModels{resolveFn: func(_ providerapi.ResolveLLMConfigReq) (*providerapi.LLMConfig, error) {
+		return testResolveCfg(), nil
+	}}
+	svc = New(st, models, nil, nil,
+		&stubClientFactory{client: cli}, &execRecorder{}, nil, tf, true).(*workflowService)
+
+	res, err := svc.Execute(context.Background(), workflowapi.ExecuteWorkflowReq{ID: 50, Input: "root"})
+	require.NoError(t, err)
+	assert.True(t, toolErrSeen, "depth=3 必须返回深度超限 IsError 给 LLM")
+	assert.Contains(t, res.Output, "深度")
+	// 顶层 depth=0 + depth=1 + depth=2 共 3 次运行，depth=3 被前置拦截零 run
+	assert.Len(t, runs, maxNestLevel+1, "仅允许顶层 + maxNestLevel(2) 层，第 3 层零运行记录")
+}
+
+func TestExecuteMixedSubWorkflowAndToolDepthShared(t *testing.T) {
+	// 顶层 60（depth=0）--sub-workflow--> 61（depth=1）--sub-workflow--> 62（depth=2）
+	// 在 depth=2 的 ctx 上调用 wf__63 必须立即返回 IsError 且零 store IO。
+	graphs := map[uint64]*graphSnapshot{
+		63: echoTaskGraph(63, "leaf", "leaf", "published", "task", nil, `{{input}}`),
+	}
+	env, listCalls := newToolSourceEnv(t, graphs)
+	src := env.svc.ToolSourceFor([]uint64{63})
+
+	// depth=2 已达上限，再调用工具（nextDepth=3 > maxNestLevel）须前置零 IO 拦截
+	res := src.Invoke(withNestDepth(context.Background(), maxNestLevel), tool.ToolCall{
+		ID:        "c_deep",
+		Name:      "wf__63",
+		Arguments: json.RawMessage(`{"input":"x"}`),
+	})
+	assert.True(t, res.IsError)
+	assert.Contains(t, res.Content, "深度")
+	assert.Equal(t, int32(0), atomic.LoadInt32(listCalls), "超限前置拦截，零 store IO")
+	assert.Empty(t, env.runs)
+
+	// depth=1（nextDepth=2 == maxNestLevel）可正常执行
+	resOK := src.Invoke(withNestDepth(context.Background(), maxNestLevel-1), tool.ToolCall{
+		ID:        "c_ok",
+		Name:      "wf__63",
+		Arguments: json.RawMessage(`{"input":"ok"}`),
+	})
+	assert.False(t, resOK.IsError, resOK.Content)
+	assert.Equal(t, "ok", resOK.Content)
+	assert.Len(t, env.runs, 1)
 }

@@ -52,6 +52,21 @@ func (s *Store) GetByID(ctx context.Context, id uint64) (*workflowsvc.Workflow, 
 	return &wf, nil
 }
 
+// ListByIDs 按主键批量查 workflows 元数据（显式列，禁 SELECT *）；空切片直接返回零 SQL。
+func (s *Store) ListByIDs(ctx context.Context, ids []uint64) ([]workflowsvc.Workflow, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var items []workflowsvc.Workflow
+	if err := s.db.WithContext(ctx).
+		Select(selectWorkflow).
+		Where("id IN ?", ids).
+		Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 // List 行 + 精确 total：先 COUNT 再取当页（极小静态表，接口规范 B 模式例外，
 // 允许 OFFSET 与精确 COUNT）；最近编辑在前。
 func (s *Store) List(ctx context.Context, offset, limit int) ([]workflowsvc.Workflow, int64, error) {
@@ -218,7 +233,7 @@ func (s *Store) CreateRun(ctx context.Context, run *workflowsvc.WorkflowRun, nod
 }
 
 // deleteRunsBeforeSQL 保留期批删（FR8）：id 子查询限定 created_at 边界与单批上限
-//（防长事务锁累积）；node_runs 随 FK ON DELETE CASCADE 连带删（00019 DDL）。
+// （防长事务锁累积）；node_runs 随 FK ON DELETE CASCADE 连带删（00019 DDL）。
 const deleteRunsBeforeSQL = `DELETE FROM workflow_runs WHERE id IN (
 	SELECT id FROM workflow_runs WHERE created_at < $1 LIMIT $2)`
 

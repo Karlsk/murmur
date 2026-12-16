@@ -174,7 +174,7 @@ func (c ApiCallConfig) Validate() error {
 // EndConfig 显式终止节点（可选）：buildOutput(end, context) 按配置构造工作流终稿
 // （执行器 spec 05）。两种互斥形态（spec 018）：映射模式 output_fields（字段名 → 单一
 // {{var}} 引用，buildOutput 按引用构造 JSON 对象，Marshal 转义安全）与高级模式 output
-//（自由 {{var}} 模板）；空 output = 取最后执行节点的输出，与「无出边 = 隐式结束」
+// （自由 {{var}} 模板）；空 output = 取最后执行节点的输出，与「无出边 = 隐式结束」
 // 现行为一致。end 节点不得有出边（R9）；不强制每图必有 end——既有图不受影响
 // （2026-09-16 拍板新增）。
 type EndConfig struct {
@@ -221,7 +221,7 @@ func (c EndConfig) Validate() error {
 // ReactConfig 图内 mini-agent 节点（spec 020）：绑定模型 + 工具集（mcp server 全部
 // 工具 ∪ 单独勾选工具，并集去重），节点内 ReAct 多轮自主调用后终答落变量池。循环
 // 本体 = platform/reactloop（Generate 非流式）；server 级绑定为执行期动态全量
-//（跟随 discover / 停用过滤），保存期不预检 ids（执行期 fail-fast，同 tool 节点先例）。
+// （跟随 discover / 停用过滤），保存期不预检 ids（执行期 fail-fast，同 tool 节点先例）。
 type ReactConfig struct {
 	ModelID      uint64   `json:"model_id,string"`         // models.id；存在性 service 经 provider api 预检
 	SystemPrompt string   `json:"system_prompt,omitempty"` // 可选 {{var}} 模板（R10 扫，react 新节点从严）
@@ -329,7 +329,7 @@ func ParseNodeConfig(t NodeType, raw json.RawMessage) (NodeConfig, error) {
 // [{name, type, required, description, default?}]，type ∈ string / number / boolean；
 // 仅 task 型消费（chat 型携带非空 schema 由 service 强不变量拒）。default（spec 018
 // 加法）：optional 字段的可选默认值，值类型 = field type 对应的 JSON 值；子工作流传参
-//（assembleInputJSON）与顶层归一化（normalizeInputJSON）按此补全。
+// （assembleInputJSON）与顶层归一化（normalizeInputJSON）按此补全。
 type SchemaField struct {
 	Name        string          `json:"name"`
 	Type        string          `json:"type"` // string / number / boolean
@@ -369,7 +369,7 @@ func ValidateSchemaFields(fields []SchemaField) error {
 
 // probeDefaultType default 原文按声明类型探针：解码进 any 判 Go 类型（number →
 // float64 / string → string / boolean → bool），精确区分 `"10"`（string）与 `10`
-//（number）——json.Number 解码字符串值不报错，不可用作判型。null → nil 不匹配任何型。
+// （number）——json.Number 解码字符串值不报错，不可用作判型。null → nil 不匹配任何型。
 func probeDefaultType(raw, typ string) bool {
 	var v any
 	if err := json.Unmarshal([]byte(raw), &v); err != nil || v == nil {
@@ -599,7 +599,8 @@ type ExecuteWorkflowReq struct {
 	Input          string  `json:"input" binding:"required,max=16384"` // 工作流入参 → vars["input"]（O1 拍板：单一 input，终形）
 	ConversationID *uint64 // chat 触发时的调用方引用（弱引用落 run 行；HTTP 调用不传）
 	MessageID      *uint64
-	Trial          bool // ?trial=true 试运行（O3）：放开 draft/disabled，状态机唯一例外
+	Trial          bool   // ?trial=true 试运行（O3）：放开 draft/disabled，状态机唯一例外
+	TriggerSource  string `json:"-"` // 可选内部触发来源（如 "tool"/"swarm"）；禁止外部 HTTP JSON 覆盖，空串沿用 console/chat 推断
 }
 
 // Validate ID 兜底（防绕过 handler 的调用方）；input 格式归 binding tag。

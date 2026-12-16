@@ -17,6 +17,7 @@ import (
 
 	"github.com/Karlsk/murmur/internal/platform/errs"
 	"github.com/Karlsk/murmur/internal/platform/llm"
+	"github.com/Karlsk/murmur/internal/platform/tool"
 	providerapi "github.com/Karlsk/murmur/internal/provider/api"
 	ragapi "github.com/Karlsk/murmur/internal/rag/api"
 	workflowapi "github.com/Karlsk/murmur/internal/workflow/api"
@@ -36,16 +37,17 @@ func (errBoom) Error() string { return "boom" }
 //（agent / provider 同款）。fakeSvc 只复现哨兵路径与参数查收，不复现业务规则。
 
 // fakeSvc 实现 workflowapi.WorkflowService：injected 非 nil 时所有方法返回它
-//（哨兵 / 500 注入）。
+// （哨兵 / 500 注入）。
 type fakeSvc struct {
 	injected error
 
 	// 查收两段绑定是否正确落到 req（update 的路径 id）
 	gotUpdateID uint64
-	// execute 查收：路径 id / body input / query trial
-	gotExecuteID    uint64
-	gotExecuteInput string
-	gotExecuteTrial bool
+	// execute 查收：路径 id / body input / query trial / 内部 TriggerSource
+	gotExecuteID            uint64
+	gotExecuteInput         string
+	gotExecuteTrial         bool
+	gotExecuteTriggerSource string
 	// listRuns 查收：路径 id / query limit+cursor（spec 015）
 	gotListRunsID     uint64
 	gotListRunsLimit  int
@@ -145,6 +147,7 @@ func (f *fakeSvc) Execute(_ context.Context, req workflowapi.ExecuteWorkflowReq)
 	f.gotExecuteID = req.ID
 	f.gotExecuteInput = req.Input
 	f.gotExecuteTrial = req.Trial
+	f.gotExecuteTriggerSource = req.TriggerSource
 	return &workflowapi.RunResultSchema{
 		RunID: "7", Status: "succeeded", Output: "订单已发货", DurationMs: 120,
 		NodeTrace: []workflowapi.NodeRunSummary{
@@ -155,7 +158,7 @@ func (f *fakeSvc) Execute(_ context.Context, req workflowapi.ExecuteWorkflowReq)
 }
 
 // ListRuns 桩（spec 015）：查收绑定注入；默认固定一页数据，listRunsRes 可覆写
-//（空列表 / limit 归一形态）。
+// （空列表 / limit 归一形态）。
 func (f *fakeSvc) ListRuns(_ context.Context, req workflowapi.ListRunsReq) (*workflowapi.RunListResult, error) {
 	if f.injected != nil {
 		return nil, f.injected
@@ -202,6 +205,8 @@ func (f *fakeSvc) GetRun(_ context.Context, req workflowapi.GetRunReq) (*workflo
 		},
 	}, nil
 }
+
+func (f *fakeSvc) ToolSourceFor(_ []uint64) tool.Source { return nil }
 
 func newTestRouter(svc *fakeSvc) *gin.Engine {
 	gin.SetMode(gin.TestMode)
@@ -270,12 +275,12 @@ func TestCreateRoute(t *testing.T) {
 	e := parseEnvelope(t, w.Body.Bytes())
 	assert.True(t, e.Success)
 	d := struct {
-		ID     string                    `json:"id"`
-		Status string                    `json:"status"`
-		Type   string                    `json:"type"`
-		Nodes  []workflowapi.NodeSchema  `json:"nodes"`
-		Edges  []workflowapi.EdgeSchema  `json:"edges"`
-		Config json.RawMessage           `json:"-"`
+		ID     string                   `json:"id"`
+		Status string                   `json:"status"`
+		Type   string                   `json:"type"`
+		Nodes  []workflowapi.NodeSchema `json:"nodes"`
+		Edges  []workflowapi.EdgeSchema `json:"edges"`
+		Config json.RawMessage          `json:"-"`
 	}{}
 	require.NoError(t, json.Unmarshal(e.Data, &d))
 	assert.Equal(t, "42", d.ID)
@@ -387,7 +392,7 @@ func TestUpdateRouteBindFail(t *testing.T) {
 }
 
 // TestUpdateRouteTypeImmutable Update body 携带 type → 400 VALIDATION_FAILED 信封
-//（spec 08 §4.1：携带即拒——同值 / 异值均拒；Validate guard 经 BindJSON 拦，
+// （spec 08 §4.1：携带即拒——同值 / 异值均拒；Validate guard 经 BindJSON 拦，
 // service 不被触达）。
 func TestUpdateRouteTypeImmutable(t *testing.T) {
 	svc := &fakeSvc{}
@@ -490,10 +495,19 @@ func TestExecuteRoute(t *testing.T) {
 	require.Len(t, d.NodeTrace, 2)
 	assert.Equal(t, "classify", d.NodeTrace[0].NodeKey)
 	assert.Equal(t, "llm", d.NodeTrace[0].NodeType)
-	// 两段绑定 + trial 缺省 false
+	// 两段绑定 + trial 缺省 false + TriggerSource 禁止 HTTP 覆盖
 	assert.Equal(t, uint64(42), svc.gotExecuteID)
 	assert.Equal(t, "查订单", svc.gotExecuteInput)
 	assert.False(t, svc.gotExecuteTrial)
+	assert.Empty(t, svc.gotExecuteTriggerSource)
+}
+
+func TestExecuteRouteIgnoresHTTPTriggerSource(t *testing.T) {
+	svc := &fakeSvc{}
+	r := newTestRouter(svc)
+	w := doReq(t, r, http.MethodPost, "/api/v1/workflows/42/execute", `{"input":"查订单","trigger_source":"tool"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Empty(t, svc.gotExecuteTriggerSource, "外部 HTTP 请求体不得覆盖内部 TriggerSource")
 }
 
 // ?trial=true 才算试运行（O3）：trial=1 / 缺省均为 false。
