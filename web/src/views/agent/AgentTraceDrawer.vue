@@ -160,51 +160,51 @@
         <el-empty v-else-if="!detailLoading" description="选择左侧历史记录查看完整 Trace" />
       </section>
     </div>
+  </el-drawer>
 
-    <!-- 嵌套侧滑：不可变原始证据详情 -->
-    <el-drawer
-      v-model="evidenceVisible"
-      :title="`原始证据 · ${activeEvidenceId}`"
-      size="560px"
-      append-to-body
-      destroy-on-close
-    >
-      <div v-loading="evidenceLoading" class="trace-drawer__evidence">
-        <template v-if="evidenceDetail">
-          <div class="trace-drawer__ev-meta">
-            <div><span>来源工具：</span><code>{{ evidenceDetail.source_tool }}</code></div>
-            <div><span>来源类型：</span><code>{{ evidenceDetail.source_type }}</code></div>
-            <div><span>耗时：</span>{{ formatDuration(evidenceDetail.duration_ms) }}</div>
-            <div><span>采集时间：</span>{{ formatDateTime(evidenceDetail.collected_at) }}</div>
-            <div class="trace-drawer__ev-sha">
-              <span>SHA-256：</span><code>{{ evidenceDetail.raw_sha256 }}</code>
-            </div>
+  <!-- 独立侧滑：不可变原始证据详情（与外层 Trace 抽屉同级，确保从试跑台直接点击 ev_... 时无需先打开 Trace 抽屉也能正常挂载显示） -->
+  <el-drawer
+    v-model="evidenceVisible"
+    :title="`原始证据 · ${activeEvidenceId}`"
+    size="560px"
+    append-to-body
+    destroy-on-close
+  >
+    <div v-loading="evidenceLoading" class="trace-drawer__evidence">
+      <template v-if="evidenceDetail">
+        <div class="trace-drawer__ev-meta">
+          <div><span>来源工具：</span><code>{{ evidenceDetail.source_tool }}</code></div>
+          <div><span>来源类型：</span><code>{{ evidenceDetail.source_type }}</code></div>
+          <div><span>耗时：</span>{{ formatDuration(evidenceDetail.duration_ms) }}</div>
+          <div><span>采集时间：</span>{{ formatDateTime(evidenceDetail.collected_at) }}</div>
+          <div class="trace-drawer__ev-sha">
+            <span>SHA-256：</span><code>{{ evidenceDetail.raw_sha256 }}</code>
           </div>
+        </div>
 
-          <div v-if="evidenceDetail.blocked_reason" class="trace-drawer__error-box">
-            护栏拦截原因：{{ evidenceDetail.blocked_reason }}
-          </div>
+        <div v-if="evidenceDetail.blocked_reason" class="trace-drawer__error-box">
+          护栏拦截原因：{{ evidenceDetail.blocked_reason }}
+        </div>
 
-          <div v-if="evidenceDetail.summary" class="trace-drawer__block">
-            <div class="trace-drawer__block-label">证据摘要</div>
-            <pre class="trace-drawer__pre">{{ evidenceDetail.summary }}</pre>
-          </div>
+        <div v-if="evidenceDetail.summary" class="trace-drawer__block">
+          <div class="trace-drawer__block-label">证据摘要</div>
+          <pre class="trace-drawer__pre">{{ evidenceDetail.summary }}</pre>
+        </div>
 
-          <div class="trace-drawer__block">
-            <div class="trace-drawer__block-label">调用参数</div>
-            <pre class="trace-drawer__pre">{{ formatJsonText(evidenceDetail.args_json) }}</pre>
-          </div>
+        <div class="trace-drawer__block">
+          <div class="trace-drawer__block-label">调用参数</div>
+          <pre class="trace-drawer__pre">{{ formatJsonText(evidenceDetail.args_json) }}</pre>
+        </div>
 
-          <div class="trace-drawer__block">
-            <div class="trace-drawer__block-label">
-              原始内容{{ evidenceDetail.raw_truncated ? '（已截断）' : '' }}
-            </div>
-            <pre class="trace-drawer__pre trace-drawer__pre--tall">{{ evidenceDetail.raw_content || '—' }}</pre>
+        <div class="trace-drawer__block">
+          <div class="trace-drawer__block-label">
+            原始内容{{ evidenceDetail.raw_truncated ? '（已截断）' : '' }}
           </div>
-        </template>
-        <el-empty v-else-if="!evidenceLoading" description="未查询到证据内容" />
-      </div>
-    </el-drawer>
+          <pre class="trace-drawer__pre trace-drawer__pre--tall">{{ evidenceDetail.raw_content || '—' }}</pre>
+        </div>
+      </template>
+      <el-empty v-else-if="!evidenceLoading" description="未查询到证据内容" />
+    </div>
   </el-drawer>
 </template>
 
@@ -647,6 +647,7 @@ defineExpose({ open, openEvidence })
 }
 
 .trace-drawer__event {
+  flex-shrink: 0;
   border: 1px solid var(--hf-border-1);
   border-radius: var(--hf-radius-sm);
   background-color: var(--hf-bg-container);

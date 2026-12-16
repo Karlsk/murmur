@@ -420,6 +420,7 @@ defineExpose({ open })
 }
 
 .test-dialog__event {
+  flex-shrink: 0;
   border: 1px solid var(--hf-border-1);
   border-radius: var(--hf-radius-sm);
   background-color: var(--hf-bg-container);
