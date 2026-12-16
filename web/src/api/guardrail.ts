@@ -109,7 +109,7 @@ export interface EvidenceDetail {
   device_id?: string
   source_type: string
   source_tool: string
-  args_json: string
+  args_json: Record<string, unknown>
   summary: string
   raw_content: string
   raw_truncated: boolean

@@ -77,7 +77,6 @@
             <el-button
               size="small"
               type="primary"
-              plain
               :disabled="submitting || form.rules.length >= GUARDRAIL_MAX_RULES"
               @click="addRule"
             >
