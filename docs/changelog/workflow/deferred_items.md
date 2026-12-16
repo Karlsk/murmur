@@ -16,14 +16,15 @@
 - 障碍：onNodeDone 当前是 service 级字段（spec 06 FR9 留缝），无按请求注入路径；做进度事件需改 Execute 冻结契约（增按请求回调参数）+ SSE 新事件类型 + 节流设计。
 - 触发时机：体验篇。〔2026-09-30 更新〕工具节点已通（spec 016 落地：tool 节点经统一 `tool.Source` 真实执行），但过程反馈未成为刚需——工具循环轮次少、耗时由 node run 轨迹可查，维持暂缓、触发条件不变（真实用户等不及的反馈出现时再做）。按节点 SSE 流式输出与此同族（见 #8）。
 
-## 3. 工具形态（task 型虚拟工具 Option 2）——已有专门备忘录
+## 3. 工具形态（task 型虚拟工具 Option 2）——已落地（swarm-phase1 spec 05，2026-12-16）
 
-- 见 [docs/tools/workflow-task-tool-memo.md](../../tools/workflow-task-tool-memo.md)（工具名 slug 化 / 参数 schema `{input}` / 绑定=授权粒度到 workflow / 与 MCP 同注入链路 / Option 1 否决理由）。
-- 前置：chat 工具循环（现状 ToolIDs 读到不执行）+ mcp 执行能力（mcp 模块 api 仍为占位）。
+- ~~见 [docs/tools/workflow-task-tool-memo.md](../../tools/workflow-task-tool-memo.md)（工具名 slug 化 / 参数 schema `{input}` / 绑定=授权粒度到 workflow / 与 MCP 同注入链路 / Option 1 否决理由）。~~
+- 已落地于 [swarm-phase1/impl_spec_05_task_workflow_as_tool.md](../swarm-phase1/impl_spec_05_task_workflow_as_tool.md)（`00026_agent_workflow_tools.sql`、`workflow/service/toolsource.go`、`agent/service/toolsource.go`、试跑与 Chat 三源聚合、Guardrail 证据落盘及递归深度 `ctx` 保护）。
 
-## 4. agent 绑定按类型把关——递延到工具篇
+## 4. agent 绑定按类型把关——已落地（swarm-phase1 spec 05，2026-12-16）
 
-- spec 07 管道对 chat/task 两型一视同仁（spec 08 §3：本篇先不和 agent 关联）；「管道仅 chat 型 / 工具仅 task 型」的把关随工具注册一并拍板。
+- ~~spec 07 管道对 chat/task 两型一视同仁（spec 08 §3：本篇先不和 agent 关联）；「管道仅 chat 型 / 工具仅 task 型」的把关随工具注册一并拍板。~~
+- 已落地于 [swarm-phase1/impl_spec_05_task_workflow_as_tool.md](../swarm-phase1/impl_spec_05_task_workflow_as_tool.md)（组合根经窄接口 `WorkflowTypeChecker` 注入 `agent`：管道 `workflow_id` 仅允许 `chat` 型、工具 `workflow_tool_ids` 仅允许 `task` 型，分型不符返 `400 VALIDATION_FAILED`，不存在返 `404 WORKFLOW_NOT_FOUND`）。
 
 ## 5. 结构化 inputs——已落地（spec 08 O7a，2026-09-20）
 

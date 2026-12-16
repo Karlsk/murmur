@@ -883,6 +883,7 @@ Hify 索引地图（建表时照抄；向量索引细节见《pgvector 索引规
 | `agents` | `(model_id)`、`(fallback_model_id)`、`(workflow_id)`（spec 05） |
 | `agent_tools` | id PK + `uq(agent_id, tool_id)` + 反查 `(tool_id)` |
 | `agent_knowledge_bases` | PK `(agent_id, knowledge_base_id)` + 反查 `(knowledge_base_id)` |
+| `agent_workflow_tools` | PK `(agent_id, workflow_id)` + 反查 `idx_agent_workflow_tools_wf_id (workflow_id)`（00026，`workflow_id` FK RESTRICT 挡删） |
 | `knowledge_bases` | `(embedding_model_id)` |
 | `documents` | `(knowledge_base_id)` + partial `(status) WHERE status IN ('pending','processing')`（入库中扫描，00011 起） |
 | `document_chunks` | HNSW 向量索引（见《pgvector 索引规范》） + `(document_id)` + `(knowledge_base_id)`（冗余 KB 归属，检索单表过滤免 JOIN，00011 起） |
@@ -892,7 +893,7 @@ Hify 索引地图（建表时照抄；向量索引细节见《pgvector 索引规
 | `workflows` | `uq_workflows_name (name)` |
 | `workflow_nodes` | `(workflow_id)` |
 | `workflow_edges` | `(workflow_id)` |
-| `workflow_runs` | `(workflow_id, created_at DESC)`（按工作流查运行历史，00019）；`parent_run_id` 无索引（spec 08：子 run 按父关联是低频排障路径、每父行数个，00020 只加列） |
+| `workflow_runs` | `(workflow_id, created_at DESC)`（按工作流查运行历史，00019）；partial `idx_workflow_runs_conv_msg (conversation_id, message_id) WHERE conversation_id IS NOT NULL`（00026，CONCURRENTLY 建索引支撑 spec 14 对话轨迹关联）；`parent_run_id` 无索引（spec 08） |
 | `workflow_node_runs` | `(run_id)` + uq `(run_id, seq)`（run 内 seq 回放序，00019） |
 | `providers`/`users`/`mcp_servers` | PK + 业务唯一键（`providers.name`、`users.username`、`mcp_servers.name`） |
 
@@ -1234,10 +1235,10 @@ HTTP 状态映射：
 | `AGENT_TEST_TRACE_NOT_FOUND` | 404 | `agentapi.ErrTestTraceNotFound`（单专家试跑 Trace 不存在或不属于目标 Agent） |
 | `CONVERSATION_NOT_FOUND` | 404 | `chatapi.ErrConversationNotFound` |
 | `MODEL_CONTEXT_TOO_LONG` | 400 | `chatapi.ErrModelContextTooLong`（chat service 翻译自 llm `InvalidRequest`） |
-| `WORKFLOW_NOT_FOUND` | 404 | `workflowapi.ErrWorkflowNotFound`；`agentapi.ErrWorkflowNotFound`（agent 侧绑定写入同码哨兵，FK 23503 约束名分发翻译——agent 不依赖 workflow，FK 是其存在性的唯一校验）；spec 08 另触发于执行期被引 workflow 已删（fail-fast，带父 node 前缀） |
+| `WORKFLOW_NOT_FOUND` | 404 | `workflowapi.ErrWorkflowNotFound`；`agentapi.ErrWorkflowNotFound`（agent 侧绑定 `workflow_id` / `workflow_tool_ids` 同码哨兵——组合根经窄接口 `WorkflowTypeChecker` 预检翻译 + 关联表/行级 FK 23503 兜底）；spec 08 另触发于执行期被引 workflow 已删（fail-fast，带父 node 前缀） |
 | `WORKFLOW_NAME_CONFLICT` | 409 | `workflowapi.ErrWorkflowNameConflict`（workflow 名称唯一约束） |
 | `WORKFLOW_NOT_PUBLISHED` | 503 | `workflowapi.ErrWorkflowNotPublished`（workflow 未发布，执行被拒；spec 08 起嵌套执行时子图非 published 同拒，带父 node 前缀） |
-| `WORKFLOW_IN_USE` | 409 | `workflowapi.ErrWorkflowInUse`（被 agent 绑定，删除被 FK RESTRICT 挡，spec 05） |
+| `WORKFLOW_IN_USE` | 409 | `workflowapi.ErrWorkflowInUse`（被 agent `workflow_id` 或 `agent_workflow_tools` 绑定，删除被 FK RESTRICT 挡，spec 05 / 00026） |
 | `WORKFLOW_EXECUTION_FAILED` | 500 | `workflowapi.ErrWorkflowExecutionFailed`（执行引擎环境限制类：api 节点 SSRF 拦截 / 总时长超 5min，spec 06） |
 | `RUN_NOT_FOUND` | 404 | `workflowapi.ErrRunNotFound`（runs 详情：run 不存在或不属于所查工作流同判 404、不泄露存在性，spec 015） |
 | `KNOWLEDGE_BASE_NOT_FOUND` | 404 | `ragapi.ErrKnowledgeBaseNotFound`（KB 不存在）；`agentapi.ErrKnowledgeBaseNotFound`（agent 侧绑定写入同码哨兵，FK 23503 翻译——agent 不依赖 rag，FK 是 KB 存在性的唯一校验） |

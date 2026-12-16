@@ -1,6 +1,6 @@
 # Swarm Phase 1 实现 spec 05：`task` 型 Workflow 虚拟工具化（随一期落地）
 
-> **状态**：待实施 ｜ **端**：后端 ｜ **预估**：1.5 人天  
+> **状态**：已实施（2026-12-16，分支 `025-task-workflow-as-tool`） ｜ **端**：后端 ｜ **预估**：1.5 人天
 > **上位契约**：[db_model.md](./db_model.md)（`00026`）、[swarm-architecture-adr.md](../../design/swarm-architecture-adr.md)（ADR-08）、[workflow-task-tool-memo.md](../../tools/workflow-task-tool-memo.md)（Option 2）  
 > **前置依赖**：spec 03、spec 04  
 > **迁移**：`migrations/00026_agent_workflow_tools.sql`
@@ -34,12 +34,12 @@
 - **工具名**：若绑定行设置了 `tool_alias`，用 `wf__<tool_alias>`；否则用 `wf__<workflow_id>`（或 slug 化 `wf__<slug>_<id>`，保证全局零重名、绝不与 MCP `{server}__{tool}` 冲突）；
 - **工具描述**：直接取 `workflow.description`（为空时兜底 `workflow.name`）；
 - **参数 JSON Schema**：
-  - 若 `workflow.input_schema` 非空：将每个 `SchemaField{name, type, required, description}` 映射为标准 JSON Schema `properties` + `required`；
-  - 若 `workflow.input_schema` 为空：回退为 `{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}`；
-- **执行链路**：调用 `WorkflowService.Execute(ctx, ExecuteWorkflowReq{ID: wfID, Input: serializedArgsJSON})`：
-  - 仅放行 `status == published && type == task`（停用或草稿返回工具级 `IsError: true`）；
-  - 与 MCP 工具共享 spec 04 的 `GuardrailHook`，执行结果自动落盘 `tool_evidences`（`source_type = "workflow_tool"`）并颁发 `evidence_id`；
-  - 工具触发的嵌套深度受既有 `workflow` 最大深度限制保护（防 `workflow -> react 节点 -> workflow 工具` 无限递归）。
+  - 若 `workflow.input_schema` 非空：将每个 `SchemaField{name, type, required, description}` 映射为标准 JSON Schema `properties` + `required`；Invoke 校验必填与类型后以单层 JSON 对象文本传入；
+  - 若 `workflow.input_schema` 为空：回退为 `{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}`；Invoke 解包 `args["input"]` 纯字符串原文传入 `ExecuteWorkflowReq.Input`（严禁双重 JSON 包裹）；
+- **执行链路**：调用 `WorkflowService.Execute(ctx, ExecuteWorkflowReq{ID: wfID, Input: execInput, TriggerSource: "tool"})`：
+  - 仅放行 `status == published && type == task`（停用、草稿或非 task 返回工具级 `IsError: true`，严禁 Trial 放行）；
+  - 与 MCP 工具共享 spec 04 的 `GuardrailHook`，执行结果自动落盘 `tool_evidences`（`source_type = "workflow_tool"`）并颁发 `evidence_id`；按已批准 D2 决议，`wf__` 虚拟工具跳过 15s 只读结果缓存以隔离跨专家同别名与实时状态检查；
+  - 工具触发的嵌套深度经私有 `ctx` 键在 `walk` / `Execute` / `toolsource.Invoke` 全程传递，受既有 `workflow` 最大深度限制（`maxNestLevel = 2`）保护（防 `workflow -> react 节点 -> workflow 工具` 无限递归）。
 
 ### 3.2 Agent 绑定类型把关（关闭 `workflow/deferred_items.md` #4）
 - 通过组合根向 `agent` 注入窄接口 `WorkflowTypeChecker{GetWorkflowType(ctx, id) (string, error)}`（不违反依赖方向）：

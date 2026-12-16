@@ -53,6 +53,7 @@ erDiagram
 - `agents` — Agent 配置（系统提示词、温度、max_output_tokens；引用主模型 + 备用模型；可选绑定一个工作流 `workflow_id`，spec 05）
 - `agent_tools` — 关联表：Agent ↔ MCP 工具（多对多；绑定=授权，粒度到工具不到 server；tool 侧 FK RESTRICT 挡删——有绑定的 server 不可删，409 `MCP_SERVER_IN_USE`，00021）
 - `agent_knowledge_bases` — 关联表：Agent ↔ 知识库（多对多）
+- `agent_workflow_tools` — 关联表：Agent ↔ task 型 Workflow 虚拟工具（多对多，`agent_id` CASCADE / `workflow_id` RESTRICT 挡删，支持绑定级 `tool_alias`，00026）
 
 ### rag
 - `knowledge_bases` — 知识库（引用其嵌入模型）
@@ -68,7 +69,7 @@ erDiagram
 - `workflows` — 工作流主表（name 唯一、status 状态机、`type` 分型 chat/task 不可变、`input_schema`/`output_schema` 仅 task 型，spec 08）
 - `workflow_nodes` — 节点（llm/knowledge_retrieval/condition/api/tool/end/workflow，config 按类型密封；`workflow` = sub-workflow 嵌套引用，spec 08）
 - `workflow_edges` — 边（source→target，condition 分支表达式）
-- `workflow_runs` — 执行轨迹（每次运行一行，spec 06）：append-only 收尾统一写、无 RUNNING 态；**弱引用 workflows（无 FK）**——workflow 删除后轨迹保留；`parent_run_id` 记子 run 归属（spec 08）
+- `workflow_runs` — 执行轨迹（每次运行一行，spec 06）：append-only 收尾统一写、无 RUNNING 态；**弱引用 workflows（无 FK）**——workflow 删除后轨迹保留；`parent_run_id` 记子 run 归属（spec 08）；`trigger_source` 支持 `console/chat/workflow/tool/swarm` 及 `(conversation_id, message_id)` 局部索引（00026）
 - `workflow_node_runs` — 节点执行轨迹（每节点一行，spec 06）：seq 是回放顺序唯一事实源；input/output 为截断摘要非 ctx 全量快照
 
 ### platform/logging
@@ -86,7 +87,8 @@ agents N──1 models         (model_id 主模型)
 agents N──1 models         (fallback_model_id 备用，一期不用)
 agents N──M mcp_tools      via agent_tools     # agent_id CASCADE 清绑定 / tool_id RESTRICT 挡删（00021）
 agents N──M knowledge_bases via agent_knowledge_bases
-agents N──1 workflows      (workflow_id 可空，ON DELETE RESTRICT，spec 05)
+agents N──1 workflows      (workflow_id 可空，仅 chat 型，ON DELETE RESTRICT，spec 05)
+agents N──M workflows      via agent_workflow_tools # 仅 task 型虚拟工具，agent_id CASCADE / workflow_id RESTRICT 挡删（00026）
 
 knowledge_bases N──1 models (embedding_model_id 嵌入模型)
 knowledge_bases 1──N documents
@@ -121,7 +123,7 @@ workflow_runs 1──N workflow_runs               # 子 run 归属（parent_run
 | users | auth | `auth/service/model.go` |
 | providers, models, provider_health | provider | `provider/service/model.go` |
 | mcp_servers, mcp_tools | mcp | `mcp/service/model.go` |
-| agents, agent_tools, agent_knowledge_bases | agent | `agent/service/model.go` |
+| agents, agent_tools, agent_knowledge_bases, agent_skills, agent_mcp_servers, agent_workflow_tools, agent_test_traces | agent | `agent/service/model.go` |
 | knowledge_bases, documents, chunks | rag | `rag/service/model.go` |
 | conversations, messages | chat | `chat/service/model.go` |
 | workflows, workflow_nodes, workflow_edges, workflow_runs, workflow_node_runs | workflow | `workflow/service/model.go` |

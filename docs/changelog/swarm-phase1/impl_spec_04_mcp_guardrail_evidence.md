@@ -44,7 +44,7 @@
 4. **审批放行令牌**：若 `ctx` 中携带已批准的 `ApprovedCallID`（由 HITL 恢复流程注入），对应那次工具调用跳过 `HookAsk` 放行一次。
 
 ### 3.2 只读幂等缓存（带 Redis 故障降级）与自动证据化（`AfterExecute`）
-- **Redis 15s 只读缓存 + 200ms 短超时降级**：对判定为 `L0_READ_ONLY` 且 `Allow` 的工具调用，按 `hify:guardrail:ro:<sha256(toolName+canonicalArgs)>` 查 Redis（读写超时 ≤ 200ms）；命中则直接返回缓存输出；**Redis 不可用或超时时自动 Fail-Open 直通底层工具并记 WARN 指标，绝不因缓存故障导致应急排障 500**；
+- **Redis 15s 只读缓存 + 200ms 短超时降级**：对经规则显式标注为 `L0_READ_ONLY` 且 `Allow` 的非工作流工具调用（`wf__` 虚拟工具按 spec 05 D2 跳过只读结果缓存以防跨专家同别名串结果或绕过发布状态校验，仍完整保留权限/审批/Evidence 链路），按 `hify:guardrail:ro:<sha256(toolName+canonicalArgs)>` 查 Redis（读写超时 ≤ 200ms）；命中则直接返回缓存输出；**Redis 不可用或超时时自动 Fail-Open 直通底层工具并记 WARN 指标，绝不因缓存故障导致应急排障 500**；
 - **自动颁发 `evidence_id`**：每次工具执行完（无论成功或报错），同步（脱钩取消 ctx）落盘 `tool_evidences` 生成 `ev_<ulid>`，计算 `raw_sha256`，并将返回给 LLM 的 `ToolResult.Content` 前置统一头部：
   ```text
   [evidence_id: ev_01JXYZ... | tool: s1__display_bgp_peer | collected_at: 2026-12-11T06:00:00Z]
