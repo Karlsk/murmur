@@ -151,27 +151,8 @@ func Run(cfg *config.Config) error {
 	// executions 表写入（每次 LLM 调用一行；供 agent 单专家试跑 / workflow / chat 共用）。
 	execStore := logging.NewExecutionStore(gormDB)
 
-	// agent：依赖 provider 的 ModelService（主/备用模型预检 + 试跑期 ResolveLLMConfig）+
-	// mcp 的 MCPClientService（工具绑定预检 + 试跑期 ToolSourceFor）+ skills 的 SkillService
-	//（渐进披露 use_skill 与目录索引）+ guardrail 的 GuardrailService（试跑期安全护栏 Hook）
-	// + llmManager / execStore（单专家独立试跑）。
-	// cache 用独立实例（NameAgent 命名空间隔离）；失效矩阵只有 detail:{id} 一条边——
-	// 列表是低频管理页查询，不进缓存（agent/service/service.go cacheKeyDetail 注释）。
-	agentStore := agentstore.New(gormDB)
-	agentCache := cache.New(rdb, cache.DefaultConfig()) // agent-cache：TTL 30min + 写时删 key
-	agentSvc := agentsvc.New(agentStore, modelSvc, mcpClientSvc, agentCache,
-		agentsvc.WithSkills(skillsSvc),
-		agentsvc.WithGuardrail(guardrailSvc),
-		agentsvc.WithLLMClients(llmManager),
-		agentsvc.WithExecutions(execStore),
-	)
-
 	// rag：知识库 + 入库管线 + 检索（spec 08 装配，依赖仅 provider + platform）。
-	// 建库/管线用 provider 的 ModelService（嵌入模型预检 + ResolveLLMConfig）；
-	// embedding 走 llm.Embedder（共享 Transport、独立 4 槽，不挤占 chat bulkhead）；
-	// cache 独立实例（NameRag 命名空间）。New 双返回（provider Prober 先例）：
-	// Recovery 启动时扫残留 pending/processing → 置 failed「服务重启中断」（spec 07 §4），
-	// 尽力而为——失败仅 WARN 不阻断启动。
+	// 顺移至 agentSvc 之前（swarm-phase1 spec 05）：供 workflowSvc 先行构建并一次性注入 agentSvc。
 	ragStore := ragstore.New(gormDB)
 	ragCache := cache.New(rdb, cache.DefaultConfig()) // rag-cache：TTL 30min + 写时删 key
 	embedder := llm.NewEmbedder(llmTransport)         // 复用共享 Transport（keep-alive/TLS 复用）
@@ -188,12 +169,8 @@ func Run(cfg *config.Config) error {
 		slog.Warn("rag recovery: mark interrupted documents failed", "err", err)
 	}
 
-	// workflow：CRUD + 状态动作 + 执行引擎（spec 06）。依赖既有实例零新建：modelSvc /
-	// ragSvc（条 9 预检 + 执行期 ResolveLLMConfig / Retrieve）+ ragCache（Cache 无状态、
-	// 按 NameWorkflow 命名空间隔离，spec 04 §5）+ llmManager / execStore（llm 节点走
-	// platform/llm 非流式调用并自记 executions，O2）+ mcpClientSvc（tool 节点按 ToolID
-	// 解析 tool.Source，spec 016——窄接口注入，零重排：mcp 已在 workflow 前构建）
-	// + WORKFLOW_API_BLOCK_PRIVATE（O6）。
+	// workflow：CRUD + 状态动作 + 执行引擎 + task 型虚拟工具源（spec 06 / spec 05）。
+	// 顺移至 agentSvc 之前，供 agentSvc 一次性注入类型校验器与虚拟工具源工厂（严守 agent 不 import workflow/api 红线）。
 	workflowStore := workflowstore.New(gormDB)
 	workflowSvc := workflowsvc.New(workflowStore, modelSvc, ragSvc, ragCache,
 		llmManager, execStore, ragSvc, mcpClientSvc, cfg.Workflow.APIBlockPrivate)
@@ -202,14 +179,27 @@ func Run(cfg *config.Config) error {
 	// 关闭。同 PartitionMaintainer 形态：启动首轮 + 每 24h 一轮，随 appCtx 退出。
 	go workflowsvc.NewRunsCleaner(workflowStore, cfg.Workflow.RunsRetentionDays).Start(appCtx)
 
+	// agent：依赖 provider 的 ModelService + mcp 的 MCPClientService + skills 的 SkillService
+	// + guardrail 的 GuardrailService + llmManager / execStore + 经窄接口注入的 workflow 类型把关与工具源。
+	agentStore := agentstore.New(gormDB)
+	agentCache := cache.New(rdb, cache.DefaultConfig()) // agent-cache：TTL 30min + 写时删 key
+	agentSvc := agentsvc.New(agentStore, modelSvc, mcpClientSvc, agentCache,
+		agentsvc.WithSkills(skillsSvc),
+		agentsvc.WithGuardrail(guardrailSvc),
+		agentsvc.WithLLMClients(llmManager),
+		agentsvc.WithExecutions(execStore),
+		agentsvc.WithWorkflowTypeChecker(newWorkflowTypeChecker(workflowSvc)),
+		agentsvc.WithWorkflowToolSources(workflowSvc),
+	)
+
 	// chat：对话引擎（依赖图最外层，零被依赖——将来可整体拆成独立服务）。
-	// 依赖方向：chat → agent（agentGetter）→ provider（llmConfigResolver）→ platform/llm（llmClientFactory）
-	//           chat → rag（ragRetriever，KB 检索注入）→ platform/logging（executionWriter）
-	//           chat → workflow（workflowExecutor，管道触发——绑定 agent 的消息先过工作流，spec 07）
-	//           chat → mcp（toolSourceFactory，工具循环——按 agent 绑定工具构造 tool.Source，spec 批）。
-	// 工具循环（chat_tool_loop_spec.md）：绑工具 agent 走 ReAct 多轮；未绑走原路径零变化。
+	// 经组合根窄接口适配器合并 MCP（精细 + 整服）+ task Workflow（含绑定别名）+ Skills + GuardrailHook。
 	chatStore := chatstore.New(gormDB)
-	chatSvc := chatsvc.New(chatStore, agentSvc, modelSvc, llmManager, execStore, ragSvc, workflowSvc, mcpClientSvc)
+	chatSvc := chatsvc.New(chatStore, agentSvc, modelSvc, llmManager, execStore, ragSvc, workflowSvc, mcpClientSvc,
+		chatsvc.WithSkills(newChatSkillsAdapter(skillsSvc)),
+		chatsvc.WithWorkflowTools(newChatWorkflowToolsAdapter(agentStore, workflowSvc)),
+		chatsvc.WithToolHooks(newChatToolHookAdapter(guardrailSvc)),
+	)
 
 	// ── ④ gin 引擎 + 中间件 + 路由（§组合根步骤 4）──────────────────
 	r := gin.New()

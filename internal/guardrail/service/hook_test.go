@@ -236,3 +236,65 @@ func TestGuardrailHook_UnmatchedPermissiveNotCached(t *testing.T) {
 	assert.Nil(t, dec2.CachedResult, "未显式标注 L0_READ_ONLY 的工具严禁命中 15s 只读缓存")
 	assert.Empty(t, mr.Keys(), "未显式标注 L0_READ_ONLY 的工具不得写入 Redis 只读缓存")
 }
+
+func TestGuardrailHook_WorkflowToolSkipsReadOnlyCacheButPersistsEvidence(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer rdb.Close()
+
+	pgID := uint64(3)
+	var savedEvs []*ToolEvidence
+	st := &stubStore{
+		getGroup: func(context.Context, uint64) (*PermissionGroup, error) {
+			g := &PermissionGroup{Name: "ro-wf", SafetyMode: guardrailapi.SafetyModeStrictReadOnly}
+			g.ID = pgID
+			return g, nil
+		},
+		listRules: func(context.Context, uint64) ([]GuardrailRule, error) {
+			r := GuardrailRule{
+				PermissionGroupID: pgID,
+				ToolPattern:       "wf__*",
+				RiskLevel:         "L0_READ_ONLY",
+				Action:            guardrailapi.ActionAllow,
+				Priority:          10,
+				Enabled:           true,
+			}
+			r.ID = 30
+			return []GuardrailRule{r}, nil
+		},
+		createEv: func(_ context.Context, ev *ToolEvidence) error {
+			cp := *ev
+			savedEvs = append(savedEvs, &cp)
+			return nil
+		},
+	}
+	gsvc, _ := New(st, WithRedis(rdb))
+	hk := gsvc.BuildToolHook(guardrailapi.HookScope{PermissionGroupID: &pgID})
+
+	// 预先在 Redis 埋入同名同参只读缓存（模拟另一 Agent 同别名残留）
+	args := map[string]any{"input": "check-bgp"}
+	preKey := buildROCacheKey("wf__inspect", args)
+	require.NoError(t, mr.Set(preKey, "STALE_OTHER_AGENT_RESULT"))
+
+	call := tool.ToolCall{ID: "wf_c1", Name: "wf__inspect"}
+	_, dec, err := hk.BeforeExecute(context.Background(), call, args)
+	require.NoError(t, err)
+	assert.Equal(t, tool.HookAllow, dec.Action)
+	assert.Nil(t, dec.CachedResult, "D2：wf__ 工具严禁读取 15s 只读缓存")
+
+	// AfterExecute 不覆盖/写入缓存，但必须落盘 source_type=workflow_tool 证据并注入 evidence_id 头
+	out := hk.AfterExecute(context.Background(), call, args, tool.ToolResult{
+		CallID:  "wf_c1",
+		Name:    "wf__inspect",
+		Content: "FRESH_LIVE_RESULT",
+	})
+	assert.Contains(t, out.Content, "[evidence_id: ev_")
+	assert.Contains(t, out.Content, "FRESH_LIVE_RESULT")
+	require.Len(t, savedEvs, 1)
+	assert.Equal(t, guardrailapi.SourceTypeWorkflowTool, savedEvs[0].SourceType)
+	assert.Equal(t, "wf__inspect", savedEvs[0].SourceTool)
+
+	gotVal, err := mr.Get(preKey)
+	require.NoError(t, err)
+	assert.Equal(t, "STALE_OTHER_AGENT_RESULT", gotVal, "D2：wf__ 工具不得回写只读缓存")
+}

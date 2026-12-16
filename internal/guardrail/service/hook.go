@@ -149,10 +149,11 @@ func (h *guardrailHook) BeforeExecute(ctx context.Context, call tool.ToolCall, a
 		}
 	}
 
-	// 允许执行：记录起始时间；仅对经规则显式标注为 L0_READ_ONLY 且 Allow 的调用启用 15s 只读幂等缓存，
-	// 防止 PERMISSIVE / 未绑权限组下的未知或写工具被误缓存。
+	// 允许执行：记录起始时间；仅对经规则显式标注为 L0_READ_ONLY 且 Allow 的非工作流调用启用 15s 只读幂等缓存，
+	// 防止 PERMISSIVE / 未绑权限组下的未知或写工具被误缓存；wf__ 虚拟工具按 spec 05 D2 跳过只读结果缓存，
+	// 避免不同 Agent 同别名串用结果或绕过工作流实时发布状态检查（权限/审批/Evidence 完整保留）。
 	meta := callMeta{startedAt: time.Now()}
-	if eval.MatchedRuleID != nil && eval.RiskLevel == string(swarmtypes.RiskReadOnly) && eval.Action == guardrailapi.ActionAllow && h.svc.cache != nil {
+	if !strings.HasPrefix(call.Name, "wf__") && eval.MatchedRuleID != nil && eval.RiskLevel == string(swarmtypes.RiskReadOnly) && eval.Action == guardrailapi.ActionAllow && h.svc.cache != nil {
 		ck := buildROCacheKey(call.Name, args)
 		meta.cacheKey = ck
 		meta.cacheable = true

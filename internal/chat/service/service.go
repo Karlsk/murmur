@@ -109,7 +109,49 @@ type (
 	toolSourceFactory interface {
 		ToolSourceFor(req mcpapi.ToolSourceReq) tool.Source
 	}
+
+	// SkillSourceResolver chat 侧技能渐进披露窄接口（严禁 import skills/api，由组合根适配注入）。
+	SkillSourceResolver interface {
+		ResolveSkills(ctx context.Context, skillIDs []uint64) (prompt string, src tool.Source, err error)
+	}
+
+	// WorkflowToolSourceResolver chat 侧 task 型工作流虚拟工具解析窄接口（复用 agent 绑定与 tool_alias，
+	// 由组合根适配注入，chat 不直接读 agent_workflow_tools 表）。
+	WorkflowToolSourceResolver interface {
+		ResolveWorkflowTools(agentID uint64, workflowToolIDs []uint64) tool.Source
+	}
+
+	// ToolHookScope chat 每轮按上下文构造护栏钩子的纯标准库作用域（严禁 import guardrail/api）。
+	ToolHookScope struct {
+		PermissionGroupID *uint64
+		AgentID           uint64
+		ConversationID    uint64
+		MessageID         uint64
+	}
+
+	// ToolHookFactory chat 每轮按作用域构造安全护栏 tool.ToolHook 的窄接口（由组合根适配注入）。
+	ToolHookFactory interface {
+		BuildToolHook(scope ToolHookScope) tool.ToolHook
+	}
 )
+
+// Option chatService 可选依赖注入（保持既有 8 参 New 调用零破坏）。
+type Option func(*chatService)
+
+// WithSkills 注入技能目录与 use_skill 工具源解析器。
+func WithSkills(r SkillSourceResolver) Option {
+	return func(s *chatService) { s.skills = r }
+}
+
+// WithWorkflowTools 注入按 Agent 绑定与 tool_alias 包装后的工作流虚拟工具源解析器。
+func WithWorkflowTools(r WorkflowToolSourceResolver) Option {
+	return func(s *chatService) { s.workflowTools = r }
+}
+
+// WithToolHooks 注入每轮安全护栏钩子工厂（GuardrailHook + Evidence 落盘）。
+func WithToolHooks(f ToolHookFactory) Option {
+	return func(s *chatService) { s.hookFactory = f }
+}
 
 // chatService 实现 chatapi.ChatService。
 type chatService struct {
@@ -121,12 +163,21 @@ type chatService struct {
 	rags      ragRetriever
 	workflows workflowExecutor
 	// toolSources 工具来源工厂（工具循环批次）；agent 未绑工具时全程不触碰
-	toolSources toolSourceFactory
+	toolSources   toolSourceFactory
+	skills        SkillSourceResolver
+	workflowTools WorkflowToolSourceResolver
+	hookFactory   ToolHookFactory
 }
 
 // New 组装 chatService，返回 api 接口；由组合根注入 handler 与上游模块。
-func New(store Store, agents agentGetter, providers llmConfigResolver, clients llmClientFactory, execs executionWriter, rags ragRetriever, workflows workflowExecutor, toolSources toolSourceFactory) chatapi.ChatService {
-	return &chatService{store: store, agents: agents, providers: providers, clients: clients, execs: execs, rags: rags, workflows: workflows, toolSources: toolSources}
+func New(store Store, agents agentGetter, providers llmConfigResolver, clients llmClientFactory, execs executionWriter, rags ragRetriever, workflows workflowExecutor, toolSources toolSourceFactory, opts ...Option) chatapi.ChatService {
+	s := &chatService{store: store, agents: agents, providers: providers, clients: clients, execs: execs, rags: rags, workflows: workflows, toolSources: toolSources}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 // convCursorKey 会话列表 keyset 复合排序键（updated_at DESC, id DESC），经 page 编码为不透明 cursor。

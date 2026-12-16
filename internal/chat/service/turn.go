@@ -120,7 +120,14 @@ func (s *chatService) runTurn(ctx context.Context, req chatapi.SendMessageReq, e
 	if citations == nil {
 		citations = []chatapi.Citation{} // 空引用也返 []（reply 契约：列表字段不返 null）
 	}
-	reg := s.loadToolRegistry(ctx, setup.agent) // nil = 无工具：不查 mcp，原路径语义
+	reg, skillPrompt := s.loadToolBundle(ctx, setup.agent) // nil = 无工具：不查下游，原路径语义
+	if skillPrompt != "" {
+		if sysPrompt == "" {
+			sysPrompt = skillPrompt
+		} else {
+			sysPrompt = sysPrompt + "\n\n" + skillPrompt
+		}
+	}
 	msgs := assembleMessages(sysPrompt, history, req.Content)
 	opts := callOptions(setup.agent)
 	if reg != nil {
@@ -221,12 +228,38 @@ func (s *chatService) runTurn(ctx context.Context, req chatapi.SendMessageReq, e
 				chatapi.ToolResultPayload{Content: result.Content, IsError: result.IsError}))
 		},
 	}
-	res, runErr := reactloop.Run(ctx, setup.client, reg, msgs, opts, reactloop.Config{Stream: true}, hooks)
+	var toolHooks []tool.ToolHook
+	if s.hookFactory != nil {
+		scope := ToolHookScope{
+			ConversationID: setup.conv.ID,
+			MessageID:      userMsg.ID,
+		}
+		if aid, err := strconv.ParseUint(setup.agent.ID, 10, 64); err == nil {
+			scope.AgentID = aid
+		}
+		if setup.agent.PermissionGroupID != nil && *setup.agent.PermissionGroupID != "" {
+			if pgid, err := strconv.ParseUint(*setup.agent.PermissionGroupID, 10, 64); err == nil && pgid > 0 {
+				scope.PermissionGroupID = &pgid
+			}
+		}
+		if hk := s.hookFactory.BuildToolHook(scope); hk != nil {
+			toolHooks = append(toolHooks, hk)
+		}
+	}
+	res, runErr := reactloop.Run(ctx, setup.client, reg, msgs, opts, reactloop.Config{Stream: true, ToolHooks: toolHooks}, hooks)
 	totalUsage = chatapi.Usage{Input: res.Usage.Input, Output: res.Usage.Output}
 
 	// ---- 循环产物 → 原收尾状态机（帧序 / 信封 / 静默分相语义零变化）----
 	clientGone = res.Cancelled || res.Aborted
 	switch {
+	case res.WaitingApproval != nil:
+		// 命中 Guardrail HookAsk：工具未执行、绝不伪造成功输出，向用户明确提示需要审批。
+		approvalMsg := fmt.Sprintf("工具 %s 需要人工审批（普通对话暂不支持挂起恢复）：%s",
+			res.WaitingApproval.Call.Name, res.WaitingApproval.Decision.Reason)
+		if emit != nil {
+			_ = emit(chatapi.DeltaEvent(approvalMsg))
+		}
+		answered, replyContent, replyFinish = true, approvalMsg, "approval_required"
 	case runErr != nil && res.Rounds <= 1 && !sawFin:
 		return nil, translateLLMError(runErr) // 首 emit 前：标准错误信封（v1 原路径）
 	case clientGone && (inToolRound || startAbort):

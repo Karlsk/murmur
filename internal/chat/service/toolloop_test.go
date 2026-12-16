@@ -6,6 +6,7 @@ package service
 // 未绑工具的回归由 turn_test.go 全体既有用例承担（toolSources 恒 nil、单轮路径）。
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -390,4 +391,171 @@ func TestSendMessageToolMiddleRows(t *testing.T) {
 		assert.Equal(t, "北京 晴 25 度", ms[2].Content)
 		assert.Equal(t, chatapi.RoleAssistant, ms[3].Role)
 	}
+}
+
+// ---- spec 05：Chat 合并三类工具源（MCP Server+Tool / WorkflowTool / Skill）与护栏 Hook ----
+
+type stubSkillResolver struct {
+	prompt string
+	src    tool.Source
+	err    error
+	gotIDs []uint64
+}
+
+func (r *stubSkillResolver) ResolveSkills(_ context.Context, skillIDs []uint64) (string, tool.Source, error) {
+	r.gotIDs = append([]uint64(nil), skillIDs...)
+	return r.prompt, r.src, r.err
+}
+
+type stubWFToolResolver struct {
+	src        tool.Source
+	gotAgentID uint64
+	gotWFIDs   []uint64
+}
+
+func (r *stubWFToolResolver) ResolveWorkflowTools(agentID uint64, workflowToolIDs []uint64) tool.Source {
+	r.gotAgentID = agentID
+	r.gotWFIDs = append([]uint64(nil), workflowToolIDs...)
+	return r.src
+}
+
+type stubHookFactory struct {
+	hook     tool.ToolHook
+	gotScope ToolHookScope
+	calls    int
+}
+
+func (f *stubHookFactory) BuildToolHook(scope ToolHookScope) tool.ToolHook {
+	f.calls++
+	f.gotScope = scope
+	return f.hook
+}
+
+type staticAskHook struct{ reason string }
+
+func (h staticAskHook) BeforeExecute(ctx context.Context, _ tool.ToolCall, _ map[string]any) (context.Context, tool.HookDecision, error) {
+	return ctx, tool.HookDecision{Action: tool.HookAsk, Reason: h.reason, RiskLevel: "L2_HIGH_CHANGE"}, nil
+}
+
+func (h staticAskHook) AfterExecute(_ context.Context, _ tool.ToolCall, _ map[string]any, res tool.ToolResult) tool.ToolResult {
+	return res
+}
+
+func TestChatThreeSourcesAggregationAndGuardrail(t *testing.T) {
+	pgID := "9"
+	a := testAgent(true)
+	a.ID = "1"
+	a.ToolIDs = []string{"7"}
+	a.MCPServerIDs = []string{"2"}
+	a.WorkflowToolIDs = []string{"21"}
+	a.SkillIDs = []string{"5"}
+	a.PermissionGroupID = &pgID
+
+	mcpSrc := &stubToolSource{
+		defs: []tool.ToolDef{testToolDef("s2__ping")},
+		invoke: func(call tool.ToolCall) tool.ToolResult {
+			return tool.ToolResult{CallID: call.ID, Name: call.Name, Content: "pong"}
+		},
+	}
+	wfSrc := &stubToolSource{
+		defs: []tool.ToolDef{testToolDef("wf__bgp_audit")},
+		invoke: func(call tool.ToolCall) tool.ToolResult {
+			return tool.ToolResult{CallID: call.ID, Name: call.Name, Content: "wf_result_ok"}
+		},
+	}
+	skillSrc := &stubToolSource{
+		defs: []tool.ToolDef{testToolDef("use_skill")},
+		invoke: func(call tool.ToolCall) tool.ToolResult {
+			return tool.ToolResult{CallID: call.ID, Name: call.Name, Content: "skill_body"}
+		},
+	}
+
+	script := func(call int) (*schema.StreamReader[*schema.Message], error) {
+		if call == 1 {
+			return chunkStream(toolCallChunk("c1", "wf__bgp_audit", `{"input":"r1"}`), tailChunk(10, 0, "tool_calls")), nil
+		}
+		return chunkStream(delta("工作流已完成"), tailChunk(8, 4, "stop")), nil
+	}
+
+	st := newMemStore()
+	streamer := &captureStreamer{script: script}
+	cli := llm.NewClient("openai主力", fastProfile(), streamer)
+	execs := &execRecorder{}
+	mcpFactory := &stubToolSources{source: mcpSrc}
+	wfResolver := &stubWFToolResolver{src: wfSrc}
+	skillResolver := &stubSkillResolver{prompt: "可用技能目录：bgp-triage", src: skillSrc}
+	hookFac := &stubHookFactory{}
+
+	svc := New(st, &stubAgents{agent: a}, &stubProviders{cfg: testLLMConfig()},
+		&stubClientFactory{client: cli}, execs, nil, nil, mcpFactory,
+		WithSkills(skillResolver),
+		WithWorkflowTools(wfResolver),
+		WithToolHooks(hookFac),
+	).(*chatService)
+	convID := createConv(t, svc)
+
+	reply, err := svc.SendMessage(userCtx(), chatapi.SendMessageReq{ConversationID: convID, Content: "执行巡检"})
+	assert.NoError(t, err)
+	assert.Equal(t, "工作流已完成", reply.Content)
+
+	// 验证三源聚合：MCP 传 ToolIDs + ServerIDs，Workflow 传 AgentID + WorkflowToolIDs，Skill 传 SkillIDs
+	assert.Equal(t, []uint64{7}, mcpFactory.lastReq.ToolIDs)
+	assert.Equal(t, []uint64{2}, mcpFactory.lastReq.ServerIDs)
+	assert.Equal(t, uint64(1), wfResolver.gotAgentID)
+	assert.Equal(t, []uint64{21}, wfResolver.gotWFIDs)
+	assert.Equal(t, []uint64{5}, skillResolver.gotIDs)
+
+	// 单 Registry 包含三类工具定义，系统提示词追加技能目录
+	assert.Len(t, streamer.opts[0].Tools, 3)
+	assert.Contains(t, streamer.msgs[0][0].Content, "可用技能目录：bgp-triage")
+
+	// 护栏作用域包含 PermissionGroupID / AgentID / ConversationID / MessageID
+	assert.Equal(t, 1, hookFac.calls)
+	if assert.NotNil(t, hookFac.gotScope.PermissionGroupID) {
+		assert.Equal(t, uint64(9), *hookFac.gotScope.PermissionGroupID)
+	}
+	assert.Equal(t, uint64(1), hookFac.gotScope.AgentID)
+	assert.Equal(t, convID, hookFac.gotScope.ConversationID)
+	assert.NotZero(t, hookFac.gotScope.MessageID)
+}
+
+func TestChatWaitingApprovalZeroExecution(t *testing.T) {
+	a := testAgent(true)
+	a.ID = "1"
+	a.WorkflowToolIDs = []string{"21"}
+
+	invoked := 0
+	wfSrc := &stubToolSource{
+		defs: []tool.ToolDef{testToolDef("wf__21")},
+		invoke: func(call tool.ToolCall) tool.ToolResult {
+			invoked++
+			return tool.ToolResult{CallID: call.ID, Name: call.Name, Content: "should_not_run"}
+		},
+	}
+	script := func(call int) (*schema.StreamReader[*schema.Message], error) {
+		return chunkStream(toolCallChunk("c1", "wf__21", `{"input":"danger"}`), tailChunk(5, 0, "tool_calls")), nil
+	}
+
+	st := newMemStore()
+	streamer := &captureStreamer{script: script}
+	cli := llm.NewClient("openai主力", fastProfile(), streamer)
+	svc := New(st, &stubAgents{agent: a}, &stubProviders{cfg: testLLMConfig()},
+		&stubClientFactory{client: cli}, &execRecorder{}, nil, nil, nil,
+		WithWorkflowTools(&stubWFToolResolver{src: wfSrc}),
+		WithToolHooks(&stubHookFactory{hook: staticAskHook{reason: "高危变更需审批"}}),
+	).(*chatService)
+	convID := createConv(t, svc)
+
+	var events []chatapi.StreamEvent
+	err := svc.Stream(userCtx(), chatapi.SendMessageReq{ConversationID: convID, Content: "执行变更"}, collectEvents(&events, ""))
+	assert.NoError(t, err)
+	assert.Zero(t, invoked, "命中 HookAsk 必须零执行")
+	// 应下发 delta 提示审批 + done
+	hasApprovalDelta := false
+	for _, ev := range events {
+		if ev.Type == chatapi.EventDelta && strings.Contains(ev.Content, "审批") {
+			hasApprovalDelta = true
+		}
+	}
+	assert.True(t, hasApprovalDelta, "流式模式应明确提示需要人工审批")
 }
