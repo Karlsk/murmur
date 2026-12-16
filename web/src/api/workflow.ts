@@ -24,8 +24,7 @@ export type WorkflowStatus = 'draft' | 'published' | 'disabled'
 export type WorkflowType = 'chat' | 'task'
 
 /**
- * 列表行（后端 WorkflowSummarySchema；updated_at / input_schema / output_schema
- * 也在响应里，本篇不消费、省略声明）。
+ * 列表行（后端 WorkflowSummarySchema；input_schema 供 spec 11 预览 task 型工作流虚拟工具入参）。
  */
 export interface WorkflowItem {
   id: string
@@ -33,6 +32,7 @@ export interface WorkflowItem {
   description: string | null
   type: WorkflowType
   status: WorkflowStatus
+  input_schema?: SchemaField[] | null
   created_at: string
 }
 
