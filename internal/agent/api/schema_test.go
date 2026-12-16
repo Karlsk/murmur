@@ -36,6 +36,7 @@ func TestConstantsPinned(t *testing.T) {
 	assert.Equal(t, 64, MaxToolBindings)
 	assert.Equal(t, 32, MaxMCPServerBindings)
 	assert.Equal(t, 32, MaxSkillBindings)
+	assert.Equal(t, 32, MaxWorkflowToolBindings)
 	assert.Equal(t, 1, MaxRoundsMin)
 	assert.Equal(t, 32, MaxRoundsMax)
 	assert.Equal(t, 8, DefaultMaxRounds)
@@ -376,5 +377,37 @@ func TestValidateTestRunAndTraces(t *testing.T) {
 		assert.NoError(t, GetTestTraceReq{AgentID: 1, TraceID: 2}.Validate())
 		assert.ErrorContains(t, GetTestTraceReq{TraceID: 2}.Validate(), "agent_id")
 		assert.ErrorContains(t, GetTestTraceReq{AgentID: 1}.Validate(), "trace_id")
+	})
+}
+
+func TestValidateWorkflowToolIDsAndJSON(t *testing.T) {
+	t.Run("Create/Update workflow_tool_ids 边界 0/1/32 合法，33/0值/重复被拒", func(t *testing.T) {
+		ok32 := make([]uint64, 32)
+		for i := range ok32 {
+			ok32[i] = uint64(i + 1)
+		}
+		assert.NoError(t, CreateAgentReq{Name: "a", ModelID: 5}.Validate())
+		assert.NoError(t, CreateAgentReq{Name: "a", ModelID: 5, WorkflowToolIDs: []uint64{10}}.Validate())
+		assert.NoError(t, CreateAgentReq{Name: "a", ModelID: 5, WorkflowToolIDs: ok32}.Validate())
+		assert.NoError(t, UpdateAgentReq{ID: 1, Name: "a", ModelID: 5, WorkflowToolIDs: ok32}.Validate())
+
+		over33 := append(append([]uint64(nil), ok32...), 33)
+		assert.ErrorContains(t, CreateAgentReq{Name: "a", ModelID: 5, WorkflowToolIDs: over33}.Validate(), "workflow_tool_ids")
+		assert.ErrorContains(t, UpdateAgentReq{ID: 1, Name: "a", ModelID: 5, WorkflowToolIDs: over33}.Validate(), "workflow_tool_ids")
+		assert.ErrorContains(t, CreateAgentReq{Name: "a", ModelID: 5, WorkflowToolIDs: []uint64{10, 0}}.Validate(), "workflow_tool_ids")
+		assert.ErrorContains(t, CreateAgentReq{Name: "a", ModelID: 5, WorkflowToolIDs: []uint64{10, 10}}.Validate(), "workflow_tool_ids")
+	})
+
+	t.Run("AgentDetailSchema workflow_tool_ids 空切片序列化为 []", func(t *testing.T) {
+		d := AgentDetailSchema{
+			ToolIDs:          []string{},
+			KnowledgeBaseIDs: []string{},
+			MCPServerIDs:     []string{},
+			SkillIDs:         []string{},
+			WorkflowToolIDs:  []string{},
+		}
+		raw, err := json.Marshal(d)
+		assert.NoError(t, err)
+		assert.Contains(t, string(raw), `"workflow_tool_ids":[]`)
 	})
 }

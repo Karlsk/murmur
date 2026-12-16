@@ -86,6 +86,10 @@ type Store interface {
 	DeleteMCPServersByAgent(ctx context.Context, agentID uint64) error
 	// CreateMCPServers 批量绑定 MCP Server；mcp_server_id 不存在时 FK 23503 翻译为 mcpapi.ErrMCPServerNotFound。
 	CreateMCPServers(ctx context.Context, agentID uint64, serverIDs []uint64) error
+	// ListWorkflowToolsByAgent 读某 Agent 绑定的 task 型工作流明细（含 tool_alias，workflow_id 升序）。
+	ListWorkflowToolsByAgent(ctx context.Context, agentID uint64) ([]AgentWorkflowTool, error)
+	// SyncWorkflowTools 在事务内同步某 Agent 的 task 型工作流绑定：删除集合外行，保留交集行别名与创建时间。
+	SyncWorkflowTools(ctx context.Context, agentID uint64, workflowIDs []uint64) error
 	// CreateTestTrace 落盘单专家独立试跑 Trace（成功与失败均落盘）。
 	CreateTestTrace(ctx context.Context, trace *AgentTestTrace) error
 	// ListTestTracesByCursor 游标分页查单专家历史试跑摘要（排除 events 大列）。
@@ -107,8 +111,8 @@ type cacheManager interface {
 
 // agent-cache 的 key 形态（全键 = hify:cache:agent-cache:{以下}，前缀由 cache 包拼接）。
 // 只缓存详情（chat 引擎按 id 读配置的路径）；列表是低频管理页查询，不进缓存——
-// 失效矩阵只有一条边（detail:v2:{id}，00024 升级结构版本隔离旧缓存），无需维护 list key。
-const cacheKeyDetail = "detail:v2:%d"
+// 失效矩阵只有一条边（detail:v3:{id}，00026 新增 workflow_tool_ids 后升级版本隔离旧缓存），无需维护 list key。
+const cacheKeyDetail = "detail:v3:%d"
 
 // pgCodeFKViolation PG 外键违例错误码（constraint_violation 类）。
 const pgCodeFKViolation = "23503"
@@ -119,6 +123,19 @@ const (
 	fkAgentsWorkflow        = "fk_agents_workflow"
 	fkAgentsPermissionGroup = "fk_agents_permission_group"
 )
+
+// WorkflowTypeChecker 校验工作流存在性与分型（chat/task）的窄接口（spec 05 §3.2）。
+// 仅使用标准库类型（严禁 internal/agent import internal/workflow/api），由组合根适配注入；
+// 工作流不存在时实现方须返回 agentapi.ErrWorkflowNotFound。
+type WorkflowTypeChecker interface {
+	GetWorkflowType(ctx context.Context, id uint64) (string, error)
+}
+
+// WorkflowToolSourceFactory 构造 task 型工作流虚拟工具来源的窄接口（spec 05）。
+// 仅使用标准库与 platform/tool 类型，由组合根直接注入 workflowSvc。
+type WorkflowToolSourceFactory interface {
+	ToolSourceFor(workflowIDs []uint64) tool.Source
+}
 
 // 试跑执行器可选依赖窄接口（由组合根经 Option 注入，单测可独立 stub）。
 type (
@@ -164,17 +181,29 @@ func WithGuardrail(g guardrailHookBuilder) Option {
 	return func(s *agentService) { s.guardrail = g }
 }
 
+// WithWorkflowTypeChecker 注入工作流分型校验器（管道仅 chat / 工具仅 task，spec 05 §3.2）。
+func WithWorkflowTypeChecker(c WorkflowTypeChecker) Option {
+	return func(s *agentService) { s.wfChecker = c }
+}
+
+// WithWorkflowToolSources 注入 task 型工作流虚拟工具源工厂（spec 05）。
+func WithWorkflowToolSources(f WorkflowToolSourceFactory) Option {
+	return func(s *agentService) { s.wfTools = f }
+}
+
 // agentService 实现 agentapi.AgentService。
 type agentService struct {
 	store     Store
-	models    providerapi.ModelService // 主/备用模型存在性预检 + 试跑期 ResolveLLMConfig
-	tools     mcpapi.MCPClientService  // 工具绑定校验 + 试跑期 ToolSourceFor 并集构造
-	cache     cacheManager             // 配置类 Cache-Aside（NameAgent，TTL 由 cache 包统一）
-	skills    skillResolver            // 可选：技能目录解析与 use_skill 工具源
-	clients   llmClientFactory         // 可选：单专家试跑 LLM Client 工厂
-	execs     executionWriter          // 可选：单专家试跑 executions 落库
-	guardrail guardrailHookBuilder     // 可选：单专家试跑按 Agent 作用域构建安全护栏 Hook（spec 04）
-	toolHooks []tool.ToolHook          // 可选：静态追加的工具拦截钩子链
+	models    providerapi.ModelService  // 主/备用模型存在性预检 + 试跑期 ResolveLLMConfig
+	tools     mcpapi.MCPClientService   // 工具绑定校验 + 试跑期 ToolSourceFor 并集构造
+	cache     cacheManager              // 配置类 Cache-Aside（NameAgent，TTL 由 cache 包统一）
+	skills    skillResolver             // 可选：技能目录解析与 use_skill 工具源
+	clients   llmClientFactory          // 可选：单专家试跑 LLM Client 工厂
+	execs     executionWriter           // 可选：单专家试跑 executions 落库
+	guardrail guardrailHookBuilder      // 可选：单专家试跑按 Agent 作用域构建安全护栏 Hook（spec 04）
+	toolHooks []tool.ToolHook           // 可选：静态追加的工具拦截钩子链
+	wfChecker WorkflowTypeChecker       // 可选：工作流分型与存在性预检（spec 05）
+	wfTools   WorkflowToolSourceFactory // 可选：工作流虚拟工具源工厂（spec 05）
 }
 
 // New 构造 AgentService；store / models / tools 由组合根注入（mcp service 的调用面
@@ -210,6 +239,9 @@ func (s *agentService) Create(ctx context.Context, req agentapi.CreateAgentReq) 
 	if err := s.checkTools(ctx, req.ToolIDs); err != nil {
 		return nil, err
 	}
+	if err := s.checkWorkflows(ctx, req.WorkflowID, req.WorkflowToolIDs); err != nil {
+		return nil, err
+	}
 
 	a := toModelCreate(req)
 	err := s.store.WithTx(ctx, func(tx Store) error {
@@ -242,6 +274,14 @@ func (s *agentService) Create(ctx context.Context, req agentapi.CreateAgentReq) 
 				return mcpapi.ErrMCPServerNotFound
 			}
 			return fmt.Errorf("bind mcp servers: %w", err)
+		}
+		if len(req.WorkflowToolIDs) > 0 {
+			if err := tx.SyncWorkflowTools(ctx, a.ID, req.WorkflowToolIDs); err != nil {
+				if isFKViolation(err) {
+					return agentapi.ErrWorkflowNotFound
+				}
+				return fmt.Errorf("bind workflow tools: %w", err)
+			}
 		}
 		return nil
 	})
@@ -289,7 +329,15 @@ func (s *agentService) Get(ctx context.Context, req agentapi.GetAgentReq) (*agen
 	if err != nil {
 		return nil, fmt.Errorf("list agent skills %d: %w", req.ID, err)
 	}
-	detail := toDetailSchema(a, toolIDs, kbIDs, mcpServerIDs, skillIDs)
+	wfBindings, err := s.store.ListWorkflowToolsByAgent(ctx, req.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list agent workflow tools %d: %w", req.ID, err)
+	}
+	wfToolIDs := make([]uint64, 0, len(wfBindings))
+	for i := range wfBindings {
+		wfToolIDs = append(wfToolIDs, wfBindings[i].WorkflowID)
+	}
+	detail := toDetailSchema(a, toolIDs, kbIDs, mcpServerIDs, skillIDs, wfToolIDs)
 	if err := s.cache.Set(ctx, cache.NameAgent, key, detail); err != nil {
 		slog.WarnContext(ctx, "set agent cache failed", "key", key, "err", err)
 	}
@@ -396,6 +444,9 @@ func (s *agentService) Update(ctx context.Context, req agentapi.UpdateAgentReq) 
 	if err := s.checkTools(ctx, req.ToolIDs); err != nil {
 		return nil, err
 	}
+	if err := s.checkWorkflows(ctx, req.WorkflowID, req.WorkflowToolIDs); err != nil {
+		return nil, err
+	}
 
 	applyUpdate(a, req)
 	err = s.store.WithTx(ctx, func(tx Store) error {
@@ -440,6 +491,12 @@ func (s *agentService) Update(ctx context.Context, req agentapi.UpdateAgentReq) 
 				return mcpapi.ErrMCPServerNotFound
 			}
 			return fmt.Errorf("bind mcp servers: %w", err)
+		}
+		if err := tx.SyncWorkflowTools(ctx, req.ID, req.WorkflowToolIDs); err != nil {
+			if isFKViolation(err) {
+				return agentapi.ErrWorkflowNotFound
+			}
+			return fmt.Errorf("bind workflow tools: %w", err)
 		}
 		return nil
 	})
@@ -624,6 +681,42 @@ func (s *agentService) checkTools(ctx context.Context, toolIDs []uint64) error {
 	}
 	if len(disabled) > 0 {
 		return fmt.Errorf("%w: 工具 %v 所属 MCP Server 已停用，请先启用或移除", errs.ErrValidationFailed, disabled)
+	}
+	return nil
+}
+
+// checkWorkflows 事务外预检工作流存在性与分型（spec 05 §3.2）：
+//   - workflow_id（对话管道）：仅允许 type == "chat"；
+//   - workflow_tool_ids（虚拟工具绑定）：仅允许 type == "task"；
+//
+// 不存在透传 agentapi.ErrWorkflowNotFound（404），分型不符返 errs.ErrValidationFailed（400）。
+func (s *agentService) checkWorkflows(ctx context.Context, workflowID *uint64, workflowToolIDs []uint64) error {
+	if s.wfChecker == nil {
+		return nil
+	}
+	if workflowID != nil {
+		typ, err := s.wfChecker.GetWorkflowType(ctx, *workflowID)
+		if err != nil {
+			if errors.Is(err, agentapi.ErrWorkflowNotFound) {
+				return err
+			}
+			return fmt.Errorf("check workflow %d: %w", *workflowID, err)
+		}
+		if typ != "chat" {
+			return fmt.Errorf("%w: workflow_id %d 仅允许绑定 chat 型工作流（当前为 %s）", errs.ErrValidationFailed, *workflowID, typ)
+		}
+	}
+	for _, wid := range workflowToolIDs {
+		typ, err := s.wfChecker.GetWorkflowType(ctx, wid)
+		if err != nil {
+			if errors.Is(err, agentapi.ErrWorkflowNotFound) {
+				return err
+			}
+			return fmt.Errorf("check workflow tool %d: %w", wid, err)
+		}
+		if typ != "task" {
+			return fmt.Errorf("%w: workflow_tool_ids 中的 %d 仅允许绑定 task 型工作流（当前为 %s）", errs.ErrValidationFailed, wid, typ)
+		}
 	}
 	return nil
 }
@@ -819,15 +912,16 @@ func toSchema(a *Agent) agentapi.AgentSchema {
 	return s
 }
 
-// toDetailSchema model + 绑定 id（工具 / KB / Server / 技能）→ 详情 schema；
+// toDetailSchema model + 绑定 id（工具 / KB / Server / 技能 / 工作流工具）→ 详情 schema；
 // 所有绑定切片均用 make 初始化（空绑定序列化成 [] 而非 null，接口规范《空值约定》）。
-func toDetailSchema(a *Agent, toolIDs, kbIDs, mcpServerIDs, skillIDs []uint64) agentapi.AgentDetailSchema {
+func toDetailSchema(a *Agent, toolIDs, kbIDs, mcpServerIDs, skillIDs, workflowToolIDs []uint64) agentapi.AgentDetailSchema {
 	return agentapi.AgentDetailSchema{
 		AgentSchema:      toSchema(a),
 		ToolIDs:          strIDs(toolIDs),
 		KnowledgeBaseIDs: strIDs(kbIDs),
 		MCPServerIDs:     strIDs(mcpServerIDs),
 		SkillIDs:         strIDs(skillIDs),
+		WorkflowToolIDs:  strIDs(workflowToolIDs),
 	}
 }
 

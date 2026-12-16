@@ -104,13 +104,22 @@ func (s *agentService) TestRun(ctx context.Context, req agentapi.TestAgentReq) (
 		return failAndPersist(0, "", fmt.Errorf("build llm client: %w", err))
 	}
 
-	// 装配 MCP Server 整服 + 精细 Tool 白名单并集，以及绑定启用技能（目录索引 + use_skill 工具）。
+	// 装配 MCP Server 整服 + 精细 Tool 白名单并集、task 型工作流虚拟工具，以及绑定启用技能（目录索引 + use_skill 工具）。
 	var sources []tool.Source
 	if (len(toolIDs) > 0 || len(mcpServerIDs) > 0) && s.tools != nil {
 		sources = append(sources, s.tools.ToolSourceFor(mcpapi.ToolSourceReq{
 			ToolIDs:   toolIDs,
 			ServerIDs: mcpServerIDs,
 		}))
+	}
+	if s.wfTools != nil {
+		wfBindings, werr := s.store.ListWorkflowToolsByAgent(ctx, a.ID)
+		if werr != nil {
+			return failAndPersist(0, "", fmt.Errorf("list agent workflow tools: %w", werr))
+		}
+		if len(wfBindings) > 0 {
+			sources = append(sources, BuildWorkflowToolSource(s.store, s.wfTools, a.ID, nil))
+		}
 	}
 	systemPrompt := a.SystemPrompt
 	if len(skillIDs) > 0 && s.skills != nil {

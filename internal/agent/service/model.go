@@ -92,6 +92,19 @@ type AgentMCPServer struct {
 // TableName 显式表名。
 func (AgentMCPServer) TableName() string { return "agent_mcp_servers" }
 
+// AgentWorkflowTool 对应 agent_workflow_tools 表（00026）：Agent ↔ task 型 Workflow 多对多虚拟工具绑定。
+// agents 删除级联清理（ON DELETE CASCADE），workflows 删除受保护（ON DELETE RESTRICT → 409 WORKFLOW_IN_USE）。
+// ToolAlias 属于 (agent_id, workflow_id) 绑定级；PUT 整体更新保留项时不覆盖既有别名与创建时间。
+type AgentWorkflowTool struct {
+	AgentID    uint64    `gorm:"primaryKey;not null"`
+	WorkflowID uint64    `gorm:"primaryKey;not null"`
+	ToolAlias  string    `gorm:"not null"`
+	CreatedAt  time.Time `gorm:"type:timestamptz;not null;default:now()"`
+}
+
+// TableName 显式表名。
+func (AgentWorkflowTool) TableName() string { return "agent_workflow_tools" }
+
 // AgentTestTrace 对应 agent_test_traces 表（00024）：单专家独立试跑结构化轨迹。
 // 弱引用 agent_id（无 FK，删除 Agent 后保留历史留档）。
 type AgentTestTrace struct {

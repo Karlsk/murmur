@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	agentapi "github.com/Karlsk/murmur/internal/agent/api"
 	agentsvc "github.com/Karlsk/murmur/internal/agent/service"
@@ -20,6 +21,8 @@ const (
 	// selectTestTraceSummary 列表查询显式排除大列 events（JSONB 时间线仅在详情接口读取）。
 	selectTestTraceSummary = "id, agent_id, agent_name, status, prompt, model_name, rounds, duration_ms, output, error_msg, created_by, created_at"
 	selectTestTraceDetail  = selectTestTraceSummary + ", events"
+	// selectAgentWorkflowTool agent_workflow_tools 显式列清单（禁 SELECT *）。
+	selectAgentWorkflowTool = "agent_id, workflow_id, tool_alias, created_at"
 )
 
 // Store 实现 agentsvc.Store。
@@ -364,6 +367,49 @@ func (s *Store) CreateMCPServers(ctx context.Context, agentID uint64, serverIDs 
 		rows = append(rows, agentsvc.AgentMCPServer{AgentID: agentID, MCPServerID: sid})
 	}
 	return s.db.WithContext(ctx).Create(&rows).Error
+}
+
+// ---- agent_workflow_tools（task 型工作流虚拟工具绑定，00026） ----
+
+// ListWorkflowToolsByAgent 读某 Agent 绑定的 task 型工作流明细（含 tool_alias，按 workflow_id 升序）。
+func (s *Store) ListWorkflowToolsByAgent(ctx context.Context, agentID uint64) ([]agentsvc.AgentWorkflowTool, error) {
+	var rows []agentsvc.AgentWorkflowTool
+	err := s.db.WithContext(ctx).
+		Select(selectAgentWorkflowTool).
+		Where("agent_id = ?", agentID).
+		Order("workflow_id").
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// SyncWorkflowTools 同步某 Agent 的 task 型工作流绑定：
+//   - 空列表按 agent_id 硬删全清；
+//   - 非空先删不在集合内的旧行，再批量 INSERT ... ON CONFLICT (agent_id, workflow_id) DO NOTHING，
+//     保留未解绑行的 tool_alias 与 created_at。workflow_id 不存在时 FK 23503 原样上抛由 service 翻译。
+func (s *Store) SyncWorkflowTools(ctx context.Context, agentID uint64, workflowIDs []uint64) error {
+	if len(workflowIDs) == 0 {
+		return s.db.WithContext(ctx).
+			Where("agent_id = ?", agentID).
+			Delete(&agentsvc.AgentWorkflowTool{}).Error
+	}
+	if err := s.db.WithContext(ctx).
+		Where("agent_id = ? AND workflow_id NOT IN ?", agentID, workflowIDs).
+		Delete(&agentsvc.AgentWorkflowTool{}).Error; err != nil {
+		return err
+	}
+	rows := make([]agentsvc.AgentWorkflowTool, 0, len(workflowIDs))
+	for _, wid := range workflowIDs {
+		rows = append(rows, agentsvc.AgentWorkflowTool{AgentID: agentID, WorkflowID: wid})
+	}
+	return s.db.WithContext(ctx).
+		Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "agent_id"}, {Name: "workflow_id"}},
+			DoNothing: true,
+		}).
+		Create(&rows).Error
 }
 
 // ---- agent_test_traces（单专家独立试跑 Trace，00024） ----

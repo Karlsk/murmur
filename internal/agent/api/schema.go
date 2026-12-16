@@ -64,6 +64,7 @@ type AgentDetailSchema struct {
 	KnowledgeBaseIDs []string `json:"knowledge_base_ids"` // 绑定的 knowledge_bases.id（字符串化）
 	MCPServerIDs     []string `json:"mcp_server_ids"`     // 绑定的 mcp_servers.id（字符串化）
 	SkillIDs         []string `json:"skill_ids"`          // 绑定的 skills.id（字符串化）
+	WorkflowToolIDs  []string `json:"workflow_tool_ids"`  // 绑定的 task 型 workflows.id（字符串化，spec 05）
 }
 
 // AgentListResult Agent 偏移分页结果。agents 是极小配置表，按接口规范走偏移分页
@@ -99,6 +100,8 @@ const (
 	MaxMCPServerBindings = 32
 	// MaxSkillBindings 单 Agent 绑定运维技能上限（binding tag max=32 与本常量对齐）。
 	MaxSkillBindings = 32
+	// MaxWorkflowToolBindings 单 Agent 绑定 task 型工作流虚拟工具上限（binding tag max=32 与本常量对齐，spec 05）。
+	MaxWorkflowToolBindings = 32
 	// MaxWhenToUseLen when_to_use 专长说明最大字符数。
 	MaxWhenToUseLen = 2000
 	// MaxTestPromptLen 单专家试跑输入 prompt 最大字符数（api_contract §2.1）。
@@ -153,13 +156,14 @@ type CreateAgentReq struct {
 	PermissionGroupID *uint64           `json:"permission_group_id" binding:"omitempty,gt=0"`
 	MCPServerIDs      []uint64          `json:"mcp_server_ids" binding:"omitempty,max=32,dive,gt=0"`
 	SkillIDs          []uint64          `json:"skill_ids" binding:"omitempty,max=32,dive,gt=0"`
+	WorkflowToolIDs   []uint64          `json:"workflow_tool_ids" binding:"omitempty,max=32,dive,gt=0"`
 	Labels            map[string]string `json:"labels"`
 }
 
 // Validate 跨字段校验（字段格式由 binding tag 管）。
 func (r CreateAgentReq) Validate() error {
 	return validateAgent(r.ModelID, r.FallbackModelID, r.Role, r.RuntimeKind, r.WhenToUse, r.MaxRounds, r.PermissionGroupID,
-		r.ToolIDs, r.KnowledgeBaseIDs, r.MCPServerIDs, r.SkillIDs)
+		r.ToolIDs, r.KnowledgeBaseIDs, r.MCPServerIDs, r.SkillIDs, r.WorkflowToolIDs)
 }
 
 // UpdateAgentReq 整体更新请求（PUT 语义：全量提交，缺省字段按零值覆盖）。
@@ -192,6 +196,7 @@ type UpdateAgentReq struct {
 	PermissionGroupID *uint64           `json:"permission_group_id" binding:"omitempty,gt=0"`
 	MCPServerIDs      []uint64          `json:"mcp_server_ids" binding:"omitempty,max=32,dive,gt=0"`
 	SkillIDs          []uint64          `json:"skill_ids" binding:"omitempty,max=32,dive,gt=0"`
+	WorkflowToolIDs   []uint64          `json:"workflow_tool_ids" binding:"omitempty,max=32,dive,gt=0"`
 	Labels            map[string]string `json:"labels"`
 }
 
@@ -201,7 +206,7 @@ func (r UpdateAgentReq) Validate() error {
 		return fmt.Errorf("id 必填")
 	}
 	return validateAgent(r.ModelID, r.FallbackModelID, r.Role, r.RuntimeKind, r.WhenToUse, r.MaxRounds, r.PermissionGroupID,
-		r.ToolIDs, r.KnowledgeBaseIDs, r.MCPServerIDs, r.SkillIDs)
+		r.ToolIDs, r.KnowledgeBaseIDs, r.MCPServerIDs, r.SkillIDs, r.WorkflowToolIDs)
 }
 
 // GetAgentReq / DeleteAgentReq 单条取 / 删请求（路径参数 id）。
@@ -262,7 +267,7 @@ func (r BindToolsReq) Validate() error {
 
 // validateAgent 创建/更新共用的跨字段与值域规则。
 func validateAgent(modelID uint64, fallback *uint64, role, runtimeKind, whenToUse string,
-	maxRounds *int, permissionGroupID *uint64, toolIDs, kbIDs, mcpServerIDs, skillIDs []uint64) error {
+	maxRounds *int, permissionGroupID *uint64, toolIDs, kbIDs, mcpServerIDs, skillIDs, workflowToolIDs []uint64) error {
 	if fallback != nil && *fallback == modelID {
 		return fmt.Errorf("fallback_model_id 不得等于 model_id（备用须是另一个模型）")
 	}
@@ -291,6 +296,9 @@ func validateAgent(modelID uint64, fallback *uint64, role, runtimeKind, whenToUs
 		return err
 	}
 	if err := validateUniqueIDs("skill_ids", skillIDs, MaxSkillBindings); err != nil {
+		return err
+	}
+	if err := validateUniqueIDs("workflow_tool_ids", workflowToolIDs, MaxWorkflowToolBindings); err != nil {
 		return err
 	}
 	return nil

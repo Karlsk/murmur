@@ -571,3 +571,82 @@ func TestTestRun_CancelledContextStillPersistsTrace(t *testing.T) {
 	require.NotNil(t, savedTrace)
 	assert.Equal(t, "failed", savedTrace.Status)
 }
+
+func TestTestRun_WithWorkflowToolOnlyAndAlias(t *testing.T) {
+	agent := sampleAgent(7)
+	agent.MaxRounds = 4
+
+	var savedTrace *AgentTestTrace
+	st := &stubStore{
+		getByID:        func(context.Context, uint64) (*Agent, error) { return agent, nil },
+		listTools:      func(context.Context, uint64) ([]uint64, error) { return nil, nil },
+		listMCPServers: func(context.Context, uint64) ([]uint64, error) { return nil, nil },
+		listSkills:     func(context.Context, uint64) ([]uint64, error) { return nil, nil },
+		listWorkflowTools: func(context.Context, uint64) ([]AgentWorkflowTool, error) {
+			return []AgentWorkflowTool{{AgentID: 7, WorkflowID: 21, ToolAlias: "bgp_audit"}}, nil
+		},
+		createTestTrace: func(_ context.Context, tr *AgentTestTrace) error {
+			tr.ID = 703
+			cp := *tr
+			savedTrace = &cp
+			return nil
+		},
+	}
+	wfFac := &stubWFSourceFactory{
+		buildFn: func(ids []uint64) tool.Source {
+			assert.Equal(t, []uint64{21}, ids)
+			return &staticToolSource{
+				defs: []tool.ToolDef{{
+					Name:        "wf__21",
+					Description: "BGP 巡检工作流",
+					InputSchema: json.RawMessage(`{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}`),
+				}},
+				invoke: func(_ context.Context, call tool.ToolCall) tool.ToolResult {
+					assert.Equal(t, "wf__21", call.Name)
+					return tool.ToolResult{CallID: call.ID, Name: call.Name, Content: "BGP_OK"}
+				},
+			}
+		},
+	}
+	models := &stubModels{
+		resolveLLMConfig: func(context.Context, providerapi.ResolveLLMConfigReq) (*providerapi.LLMConfig, error) {
+			return &providerapi.LLMConfig{ProviderName: "openai", Kind: "openai", ModelID: "gpt-4o", APIKey: "sk-test"}, nil
+		},
+	}
+	streamer := &fakeGenStreamer{
+		gen: func(_ context.Context, call int) (*schema.Message, error) {
+			if call == 1 {
+				return &schema.Message{
+					Role: schema.Assistant,
+					ToolCalls: []schema.ToolCall{
+						{ID: "tc_wf1", Function: schema.FunctionCall{Name: "wf__bgp_audit", Arguments: `{"input":"core-1"}`}},
+					},
+				}, nil
+			}
+			return &schema.Message{Role: schema.Assistant, Content: "巡检结论：BGP 正常"}, nil
+		},
+	}
+
+	svc := New(st, models, okTools(), &stubCache{},
+		WithLLMClients(&fakeClientFactory{client: llm.NewClient("openai", fastLLMProfile(), streamer)}),
+		WithWorkflowToolSources(wfFac),
+	)
+
+	res, err := svc.TestRun(context.Background(), agentapi.TestAgentReq{AgentID: 7, Prompt: "检查 core-1"})
+	require.NoError(t, err)
+	assert.Equal(t, "succeeded", res.Status)
+	assert.Equal(t, "巡检结论：BGP 正常", res.Output)
+	require.NotNil(t, savedTrace)
+	foundCall, foundResult := false, false
+	for _, ev := range savedTrace.Events {
+		if ev.Type == "tool_call" && ev.ToolName == "wf__bgp_audit" {
+			foundCall = true
+		}
+		if ev.Type == "tool_result" && ev.ToolName == "wf__bgp_audit" {
+			foundResult = true
+			assert.Contains(t, ev.Output, "BGP_OK")
+		}
+	}
+	assert.True(t, foundCall, "Trace 应记录带别名工作流 tool_call 事件")
+	assert.True(t, foundResult, "Trace 应记录带别名工作流 tool_result 事件及输出")
+}

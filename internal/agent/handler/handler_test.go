@@ -613,3 +613,54 @@ func TestTestTraces_Endpoints(t *testing.T) {
 		assert.Equal(t, agentapi.ErrTestTraceNotFound.Error(), e.Error.Code)
 	})
 }
+
+func TestWorkflowToolIDs_CreateUpdateGetEnvelope(t *testing.T) {
+	svc := newFakeSvc()
+	r := newTestRouter(svc)
+
+	// 创建传入合法 workflow_tool_ids 数值数组
+	w := doReq(t, r, http.MethodPost, "/api/v1/agents",
+		`{"name":"巡检专家","model_id":5,"workflow_tool_ids":[21,22]}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	// 超 32 项或含 0 或重复均返回 400 VALIDATION_FAILED
+	over33 := make([]string, 33)
+	for i := range over33 {
+		over33[i] = strconv.Itoa(i + 1)
+	}
+	for _, body := range []string{
+		`{"name":"x","model_id":5,"workflow_tool_ids":[` + strings.Join(over33, ",") + `]}`,
+		`{"name":"x","model_id":5,"workflow_tool_ids":[21,0]}`,
+		`{"name":"x","model_id":5,"workflow_tool_ids":[21,21]}`,
+	} {
+		wb := doReq(t, r, http.MethodPost, "/api/v1/agents", body)
+		assert.Equal(t, http.StatusBadRequest, wb.Code, wb.Body.String())
+		eb := parseEnvelope(t, wb.Body.Bytes())
+		require.NotNil(t, eb.Error)
+		assert.Equal(t, errs.ErrValidationFailed.Error(), eb.Error.Code)
+	}
+
+	// service 返回 ErrWorkflowNotFound → 404 WORKFLOW_NOT_FOUND
+	svc404 := newFakeSvc()
+	svc404.injected = agentapi.ErrWorkflowNotFound
+	w404 := doReq(t, newTestRouter(svc404), http.MethodPost, "/api/v1/agents",
+		`{"name":"x","model_id":5,"workflow_tool_ids":[999]}`)
+	assert.Equal(t, http.StatusNotFound, w404.Code, w404.Body.String())
+	e404 := parseEnvelope(t, w404.Body.Bytes())
+	require.NotNil(t, e404.Error)
+	assert.Equal(t, agentapi.ErrWorkflowNotFound.Error(), e404.Error.Code)
+
+	// GET 详情 workflow_tool_ids 字符串化输出
+	svc.agents[7] = agentapi.AgentDetailSchema{
+		AgentSchema:      agentapi.AgentSchema{Name: "巡检专家"},
+		ToolIDs:          []string{},
+		KnowledgeBaseIDs: []string{},
+		MCPServerIDs:     []string{},
+		SkillIDs:         []string{},
+		WorkflowToolIDs:  []string{"21", "22"},
+	}
+	wg := doReq(t, r, http.MethodGet, "/api/v1/agents/7", "")
+	require.Equal(t, http.StatusOK, wg.Code, wg.Body.String())
+	dg := decodeData[agentapi.AgentDetailSchema](t, parseEnvelope(t, wg.Body.Bytes()))
+	assert.Equal(t, []string{"21", "22"}, dg.WorkflowToolIDs)
+}

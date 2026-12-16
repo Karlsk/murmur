@@ -32,31 +32,33 @@ import (
 
 // stubStore 按方法注入行为；未注入的方法返回零值。calls 记录调用足迹供断言。
 type stubStore struct {
-	getByID          func(ctx context.Context, id uint64) (*Agent, error)
-	createAgent      func(ctx context.Context, a *Agent) error
-	listAgents       func(ctx context.Context, p page.OffsetParams, role string) (page.OffsetResult[Agent], error)
-	listAgentsByIDs  func(ctx context.Context, ids []uint64) ([]Agent, error)
-	updateAgent      func(ctx context.Context, a *Agent) error
-	deleteAgent      func(ctx context.Context, id uint64) error
-	listTools        func(ctx context.Context, agentID uint64) ([]uint64, error)
-	deleteTools      func(ctx context.Context, agentID uint64) error
-	createTools      func(ctx context.Context, agentID uint64, toolIDs []uint64) error
-	countTools       func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
-	listKBs          func(ctx context.Context, agentID uint64) ([]uint64, error)
-	deleteKBs        func(ctx context.Context, agentID uint64) error
-	createKBs        func(ctx context.Context, agentID uint64, kbIDs []uint64) error
-	countKBs         func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
-	listSkills       func(ctx context.Context, agentID uint64) ([]uint64, error)
-	deleteSkills     func(ctx context.Context, agentID uint64) error
-	createSkills     func(ctx context.Context, agentID uint64, skillIDs []uint64) error
-	countSkills      func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
-	listMCPServers   func(ctx context.Context, agentID uint64) ([]uint64, error)
-	deleteMCPServers func(ctx context.Context, agentID uint64) error
-	createMCPServers func(ctx context.Context, agentID uint64, serverIDs []uint64) error
-	countMCPServers  func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
-	createTestTrace  func(ctx context.Context, trace *AgentTestTrace) error
-	listTestTraces   func(ctx context.Context, agentID uint64, beforeCreatedAt time.Time, beforeID uint64, limit int) ([]AgentTestTrace, error)
-	getTestTrace     func(ctx context.Context, agentID, traceID uint64) (*AgentTestTrace, error)
+	getByID           func(ctx context.Context, id uint64) (*Agent, error)
+	createAgent       func(ctx context.Context, a *Agent) error
+	listAgents        func(ctx context.Context, p page.OffsetParams, role string) (page.OffsetResult[Agent], error)
+	listAgentsByIDs   func(ctx context.Context, ids []uint64) ([]Agent, error)
+	updateAgent       func(ctx context.Context, a *Agent) error
+	deleteAgent       func(ctx context.Context, id uint64) error
+	listTools         func(ctx context.Context, agentID uint64) ([]uint64, error)
+	deleteTools       func(ctx context.Context, agentID uint64) error
+	createTools       func(ctx context.Context, agentID uint64, toolIDs []uint64) error
+	countTools        func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
+	listKBs           func(ctx context.Context, agentID uint64) ([]uint64, error)
+	deleteKBs         func(ctx context.Context, agentID uint64) error
+	createKBs         func(ctx context.Context, agentID uint64, kbIDs []uint64) error
+	countKBs          func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
+	listSkills        func(ctx context.Context, agentID uint64) ([]uint64, error)
+	deleteSkills      func(ctx context.Context, agentID uint64) error
+	createSkills      func(ctx context.Context, agentID uint64, skillIDs []uint64) error
+	countSkills       func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
+	listMCPServers    func(ctx context.Context, agentID uint64) ([]uint64, error)
+	deleteMCPServers  func(ctx context.Context, agentID uint64) error
+	createMCPServers  func(ctx context.Context, agentID uint64, serverIDs []uint64) error
+	countMCPServers   func(ctx context.Context, ids []uint64) (map[uint64]int64, error)
+	listWorkflowTools func(ctx context.Context, agentID uint64) ([]AgentWorkflowTool, error)
+	syncWorkflowTools func(ctx context.Context, agentID uint64, workflowIDs []uint64) error
+	createTestTrace   func(ctx context.Context, trace *AgentTestTrace) error
+	listTestTraces    func(ctx context.Context, agentID uint64, beforeCreatedAt time.Time, beforeID uint64, limit int) ([]AgentTestTrace, error)
+	getTestTrace      func(ctx context.Context, agentID, traceID uint64) (*AgentTestTrace, error)
 
 	calls struct {
 		getByID, createAgent, updateAgent, deleteAgent int
@@ -237,6 +239,20 @@ func (s *stubStore) CreateMCPServers(ctx context.Context, agentID uint64, server
 	s.calls.createMCPServers++
 	if s.createMCPServers != nil {
 		return s.createMCPServers(ctx, agentID, serverIDs)
+	}
+	return nil
+}
+
+func (s *stubStore) ListWorkflowToolsByAgent(ctx context.Context, agentID uint64) ([]AgentWorkflowTool, error) {
+	if s.listWorkflowTools != nil {
+		return s.listWorkflowTools(ctx, agentID)
+	}
+	return nil, nil
+}
+
+func (s *stubStore) SyncWorkflowTools(ctx context.Context, agentID uint64, workflowIDs []uint64) error {
+	if s.syncWorkflowTools != nil {
+		return s.syncWorkflowTools(ctx, agentID, workflowIDs)
 	}
 	return nil
 }
@@ -639,7 +655,7 @@ func TestGet_CacheHit(t *testing.T) {
 	st := &stubStore{}
 	cm := &stubCache{get: func(ctx context.Context, name, key string, dst any) (bool, error) {
 		assert.Equal(t, cache.NameAgent, name)
-		assert.Equal(t, "detail:v2:1", key)
+		assert.Equal(t, "detail:v3:1", key)
 		d := dst.(*agentapi.AgentDetailSchema)
 		d.ID = "1"
 		d.Name = "缓存里的助手"
@@ -669,7 +685,7 @@ func TestGet_CacheMiss(t *testing.T) {
 	assert.Equal(t, "客服助手", resp.Name)
 	assert.Equal(t, []string{"10", "12"}, resp.ToolIDs, "绑定 id 字符串化")
 	assert.Equal(t, []string{"7", "8"}, resp.KnowledgeBaseIDs, "KB 绑定 id 字符串化")
-	assert.Equal(t, "detail:v2:1", setKey)
+	assert.Equal(t, "detail:v3:1", setKey)
 	detail, ok := setVal.(agentapi.AgentDetailSchema)
 	assert.True(t, ok)
 	assert.Equal(t, []string{"10", "12"}, detail.ToolIDs, "缓存载荷含绑定明细")
@@ -815,7 +831,7 @@ func TestUpdate_Happy(t *testing.T) {
 	assert.Equal(t, 1, st.calls.createTools, "后插")
 	assert.Equal(t, 1, st.calls.deleteKBs, "KB 绑定先删")
 	assert.Equal(t, 1, st.calls.createKBs, "后插")
-	assert.Equal(t, []string{"detail:v2:1"}, cm.deletedKeys, "提交后写时删 key")
+	assert.Equal(t, []string{"detail:v3:1"}, cm.deletedKeys, "提交后写时删 key")
 }
 
 func TestUpdate_NotFound(t *testing.T) {
@@ -934,7 +950,7 @@ func TestDelete_Happy(t *testing.T) {
 	err := svc.Delete(context.Background(), agentapi.DeleteAgentReq{ID: 1})
 	assert.NoError(t, err)
 	assert.Equal(t, 1, st.calls.deleteAgent)
-	assert.Equal(t, []string{"detail:v2:1"}, cm.deletedKeys)
+	assert.Equal(t, []string{"detail:v3:1"}, cm.deletedKeys)
 }
 
 func TestDelete_NotFound(t *testing.T) {
@@ -982,7 +998,7 @@ func TestBindTools_FullReplace(t *testing.T) {
 	assert.Equal(t, 1, st.calls.deleteTools, "全量替换先清空")
 	assert.Equal(t, 1, st.calls.createTools, "后插新绑定")
 	assert.Equal(t, []uint64{10, 12}, gotCreated)
-	assert.Equal(t, []string{"detail:v2:1"}, cm.deletedKeys, "提交后写时删 key")
+	assert.Equal(t, []string{"detail:v3:1"}, cm.deletedKeys, "提交后写时删 key")
 }
 
 func TestBindTools_EmptyUnbindsAll(t *testing.T) {
@@ -1160,7 +1176,7 @@ func TestUpdate_ReplacesSkillsAndMCPServers(t *testing.T) {
 	assert.Equal(t, 1, st.calls.createSkills)
 	assert.Equal(t, 1, st.calls.deleteMCPServers)
 	assert.Equal(t, 1, st.calls.createMCPServers)
-	assert.Equal(t, []string{"detail:v2:1"}, cm.deletedKeys)
+	assert.Equal(t, []string{"detail:v3:1"}, cm.deletedKeys)
 }
 
 func TestGet_ReturnsSkillsAndMCPServersNonNil(t *testing.T) {
@@ -1294,4 +1310,127 @@ func TestCreate_PermissionGroupFKNotFound(t *testing.T) {
 		PermissionGroupID: &pgID,
 	})
 	assert.ErrorIs(t, err, guardrailapi.ErrPermissionGroupNotFound)
+}
+
+// ---- spec 05：workflow_tool_ids 绑定、类型把关与缓存升级 ----
+
+type stubWFChecker struct {
+	types map[uint64]string
+	err   error
+}
+
+func (c *stubWFChecker) GetWorkflowType(_ context.Context, id uint64) (string, error) {
+	if c.err != nil {
+		return "", c.err
+	}
+	typ, ok := c.types[id]
+	if !ok {
+		return "", agentapi.ErrWorkflowNotFound
+	}
+	return typ, nil
+}
+
+func TestWorkflowTypeCheckingAndSync(t *testing.T) {
+	t.Run("Create 管道仅允许 chat，工具仅允许 task", func(t *testing.T) {
+		checker := &stubWFChecker{types: map[uint64]string{10: "chat", 20: "task"}}
+		var syncedIDs []uint64
+		st := &stubStore{
+			syncWorkflowTools: func(_ context.Context, _ uint64, ids []uint64) error {
+				syncedIDs = append([]uint64(nil), ids...)
+				return nil
+			},
+		}
+		svc := New(st, okModels(), okTools(), &stubCache{}, WithWorkflowTypeChecker(checker))
+
+		chatID := uint64(10)
+		_, err := svc.Create(context.Background(), agentapi.CreateAgentReq{
+			Name:            "专家",
+			ModelID:         5,
+			WorkflowID:      &chatID,
+			WorkflowToolIDs: []uint64{20},
+		})
+		assert.NoError(t, err)
+		assert.Equal(t, []uint64{20}, syncedIDs)
+
+		// 互换类型均返回 400 VALIDATION_FAILED
+		taskID := uint64(20)
+		_, err = svc.Create(context.Background(), agentapi.CreateAgentReq{
+			Name:       "错管道",
+			ModelID:    5,
+			WorkflowID: &taskID,
+		})
+		assert.ErrorIs(t, err, errs.ErrValidationFailed)
+
+		_, err = svc.Create(context.Background(), agentapi.CreateAgentReq{
+			Name:            "错工具",
+			ModelID:         5,
+			WorkflowToolIDs: []uint64{10},
+		})
+		assert.ErrorIs(t, err, errs.ErrValidationFailed)
+
+		// 缺失目标返回 404 WORKFLOW_NOT_FOUND
+		_, err = svc.Create(context.Background(), agentapi.CreateAgentReq{
+			Name:            "不存在工具",
+			ModelID:         5,
+			WorkflowToolIDs: []uint64{999},
+		})
+		assert.ErrorIs(t, err, agentapi.ErrWorkflowNotFound)
+	})
+
+	t.Run("SyncWorkflowTools 23503 翻译为 agentapi.ErrWorkflowNotFound", func(t *testing.T) {
+		checker := &stubWFChecker{types: map[uint64]string{20: "task"}}
+		st := &stubStore{
+			syncWorkflowTools: func(context.Context, uint64, []uint64) error {
+				return fkErrNamed("agent_workflow_tools_workflow_id_fkey")
+			},
+		}
+		svc := New(st, okModels(), okTools(), &stubCache{}, WithWorkflowTypeChecker(checker))
+		_, err := svc.Create(context.Background(), agentapi.CreateAgentReq{
+			Name:            "竞态删除",
+			ModelID:         5,
+			WorkflowToolIDs: []uint64{20},
+		})
+		assert.ErrorIs(t, err, agentapi.ErrWorkflowNotFound)
+	})
+
+	t.Run("Update 同步绑定并在提交后失效 detail:v3 缓存", func(t *testing.T) {
+		checker := &stubWFChecker{types: map[uint64]string{20: "task", 21: "task"}}
+		var gotSync []uint64
+		st := &stubStore{
+			syncWorkflowTools: func(_ context.Context, _ uint64, ids []uint64) error {
+				gotSync = append([]uint64(nil), ids...)
+				return nil
+			},
+		}
+		cm := &stubCache{}
+		svc := New(st, okModels(), okTools(), cm, WithWorkflowTypeChecker(checker))
+		_, err := svc.Update(context.Background(), agentapi.UpdateAgentReq{
+			ID:              1,
+			Name:            "更新",
+			ModelID:         5,
+			WorkflowToolIDs: []uint64{20, 21},
+		})
+		assert.NoError(t, err)
+		assert.Equal(t, []uint64{20, 21}, gotSync)
+		assert.Equal(t, []string{"detail:v3:1"}, cm.deletedKeys)
+	})
+
+	t.Run("Get 详情返回字符串化 workflow_tool_ids 并写入 detail:v3 缓存", func(t *testing.T) {
+		st := &stubStore{
+			listWorkflowTools: func(context.Context, uint64) ([]AgentWorkflowTool, error) {
+				return []AgentWorkflowTool{{AgentID: 1, WorkflowID: 21, ToolAlias: "check"}}, nil
+			},
+		}
+		var setKey string
+		cm := &stubCache{
+			set: func(_ context.Context, _, key string, _ any) error {
+				setKey = key
+				return nil
+			},
+		}
+		d, err := newSvc(st, okModels(), cm).Get(context.Background(), agentapi.GetAgentReq{ID: 1})
+		assert.NoError(t, err)
+		assert.Equal(t, []string{"21"}, d.WorkflowToolIDs)
+		assert.Equal(t, "detail:v3:1", setKey)
+	})
 }

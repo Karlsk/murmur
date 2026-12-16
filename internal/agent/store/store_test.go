@@ -695,3 +695,73 @@ func TestWithTxRollback(t *testing.T) {
 	assert.ErrorIs(t, err, boom)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
+
+// ---- agent_workflow_tools（task 型工作流虚拟工具绑定，00026） ----
+
+func TestListWorkflowToolsByAgent(t *testing.T) {
+	db, mock := newMockDB(t)
+	s := New(db)
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT agent_id, workflow_id, tool_alias, created_at FROM "agent_workflow_tools" WHERE agent_id = $1 ORDER BY workflow_id`)).
+		WithArgs(uint64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"agent_id", "workflow_id", "tool_alias", "created_at"}).
+			AddRow(uint64(1), uint64(21), "bgp_check", now).
+			AddRow(uint64(1), uint64(22), "", now))
+
+	rows, err := s.ListWorkflowToolsByAgent(context.Background(), 1)
+	assert.NoError(t, err)
+	assert.Len(t, rows, 2)
+	assert.Equal(t, uint64(21), rows[0].WorkflowID)
+	assert.Equal(t, "bgp_check", rows[0].ToolAlias)
+	assert.Equal(t, uint64(22), rows[1].WorkflowID)
+	assert.Equal(t, "", rows[1].ToolAlias)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSyncWorkflowTools(t *testing.T) {
+	t.Run("空集按 agent_id 全量清空", func(t *testing.T) {
+		db, mock := newMockDB(t)
+		s := New(db)
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM "agent_workflow_tools" WHERE agent_id = $1`)).
+			WithArgs(uint64(1)).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectCommit()
+
+		assert.NoError(t, s.SyncWorkflowTools(context.Background(), 1, nil))
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("非空集合仅删除移除项，新增项 ON CONFLICT DO NOTHING 保留已有别名与创建时间", func(t *testing.T) {
+		db, mock := newMockDB(t)
+		s := New(db)
+		now := time.Now()
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM "agent_workflow_tools" WHERE agent_id = $1 AND workflow_id NOT IN ($2,$3)`)).
+			WithArgs(uint64(1), uint64(21), uint64(23)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`INSERT INTO "agent_workflow_tools".*ON CONFLICT \("agent_id","workflow_id"\) DO NOTHING`).
+			WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(now))
+		mock.ExpectCommit()
+
+		assert.NoError(t, s.SyncWorkflowTools(context.Background(), 1, []uint64{21, 23}))
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("删除阶段报错原样上抛", func(t *testing.T) {
+		db, mock := newMockDB(t)
+		s := New(db)
+		boom := errors.New("delete failed")
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM "agent_workflow_tools" WHERE agent_id = $1 AND workflow_id NOT IN ($2)`)).
+			WithArgs(uint64(1), uint64(21)).
+			WillReturnError(boom)
+		mock.ExpectRollback()
+
+		assert.ErrorIs(t, s.SyncWorkflowTools(context.Background(), 1, []uint64{21}), boom)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+}
