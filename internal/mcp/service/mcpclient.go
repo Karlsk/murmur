@@ -13,6 +13,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"sort"
@@ -26,13 +28,64 @@ import (
 
 // 超时边界（server_mgmt_spec.md §4）：connectTimeout 覆盖连接 + initialize 握手；
 // callTimeout 覆盖单次 tools/call 与 discover 的 tools/list 翻页全程（工具执行慢
-// 是常态，见 CLAUDE.md SSE 心跳说明）。
+// 是常态，见 CLAUDE.md SSE 心跳说明）；closeTimeout 约束 Streamable HTTP 会话关闭
+// 时的清理 DELETE 请求（避免远端中途宕机时 defer session.Close() 拖死调用方）。
 const (
 	connectTimeout = 10 * time.Second
 	callTimeout    = 30 * time.Second
+	closeTimeout   = 2 * time.Second
 	// maxListPages tools/list 翻页上限（防御性：server 恒返回非空 cursor 时防死循环）。
 	maxListPages = 100
 )
+
+// mcpHTTPTransport 专供 MCP HTTP/SSE 传输复用的底层连接池：
+// 克隆 http.DefaultTransport 并将 DialContext / TLSHandshakeTimeout 收口到 connectTimeout
+// （默认 Transport 的 30s 拨号超时叠加 go-sdk v1.3.1 失败后的 detached notifications/cancelled
+// 与 Close() DELETE 会把单次不可达请求放大到 ~70s）。不设置 http.Client.Timeout，
+// 以免截断 SSEClientTransport 的 GET /sse 长流。
+var mcpHTTPTransport = func() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = (&net.Dialer{
+		Timeout:   connectTimeout,
+		KeepAlive: 30 * time.Second,
+	}).DialContext
+	tr.TLSHandshakeTimeout = connectTimeout
+	return tr
+}()
+
+// sessionRoundTripper 将每次 MCP 会话的 HTTP 请求绑定到会话生命周期 ctx：
+//  1. 一旦 sctx 已取消（如握手看门狗触发或调用方取消），立即短路拒绝后续 SDK 自动发起的
+//     detached 请求（如 jsonrpc2 notifications/cancelled 与 streamableClientConn.Close
+//     的 DELETE），避免在不可达目标上再白等 2×30s TCP 拨号超时；
+//  2. 对正常收尾期的 DELETE 清理请求额外施加 closeTimeout 上限，防止远端中途失联拖住返回。
+type sessionRoundTripper struct {
+	base       http.RoundTripper
+	sessionCtx context.Context
+}
+
+func (rt *sessionRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.sessionCtx != nil {
+		if err := rt.sessionCtx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if req.Method == http.MethodDelete {
+		dctx, cancel := context.WithTimeout(req.Context(), closeTimeout)
+		defer cancel()
+		req = req.Clone(dctx)
+	}
+	return rt.base.RoundTrip(req)
+}
+
+// newMCPHTTPClient 构造绑定到 sctx 的 HTTP 客户端（不设 Client.Timeout，兼容 SSE 长流）。
+func newMCPHTTPClient(sctx context.Context) *http.Client {
+	return &http.Client{
+		Transport: &sessionRoundTripper{
+			base:       mcpHTTPTransport,
+			sessionCtx: sctx,
+		},
+	}
+}
 
 // clientImpl 握手时上报的客户端实现信息（协议 initialize 字段）。
 var clientImpl = &mcp.Implementation{Name: "hify", Version: "0.1.0"}
@@ -104,14 +157,17 @@ func connect(ctx context.Context, sv *MCPServer) (*mcp.ClientSession, context.Ca
 // connectWithTimeout connect 的可测形态：握手超时注入，单测用短超时验证看门狗
 // （真实 connectTimeout 10s 量级不宜进测试）。
 func connectWithTimeout(ctx context.Context, sv *MCPServer, timeout time.Duration) (*mcp.ClientSession, context.CancelFunc, error) {
-	t, err := newTransport(sv)
+	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	t, err := newTransport(sv, sctx)
 	if err != nil {
+		cancel()
 		return nil, nil, err
 	}
-	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	timer := time.AfterFunc(timeout, cancel) // 看门狗：握手超时掐断，Connect 返回即撤销
+	timer := time.AfterFunc(timeout, cancel)     // 看门狗：握手超时掐断，Connect 返回即撤销
+	stopParent := context.AfterFunc(ctx, cancel) // 握手期同步响应调用方取消，握手成功后解绑（保留 SSE 长流）
 	session, err := mcp.NewClient(clientImpl, nil).Connect(sctx, t, nil)
 	timer.Stop()
+	stopParent()
 	if err != nil {
 		cancel()
 		return nil, nil, fmt.Errorf("connect mcp server %q (%s): %w", sv.Name, sv.Transport, err)
@@ -129,7 +185,7 @@ func connectWithTimeout(ctx context.Context, sv *MCPServer, timeout time.Duratio
 // newTransport 按注册的 transport 三分支构造（枚举与 00003 CHECK 对齐）。
 // stdio 的 command 按空白切分（不支持带空格的参数——一期管理面够用，需要时再上
 // shell -c）；env 在继承当前进程环境后覆盖（后写者胜）。
-func newTransport(sv *MCPServer) (mcp.Transport, error) {
+func newTransport(sv *MCPServer, sctx context.Context) (mcp.Transport, error) {
 	switch sv.Transport {
 	case mcpapi.TransportStdio:
 		// 启动子进程前二次执行命令白名单校验（spec 04 §3.1 #3，规避 pml P0-01 绕过注册漏洞）。
@@ -141,9 +197,17 @@ func newTransport(sv *MCPServer) (mcp.Transport, error) {
 		cmd.Env = append(os.Environ(), envSlice(sv.Env)...)
 		return &mcp.CommandTransport{Command: cmd}, nil
 	case mcpapi.TransportHTTP:
-		return &mcp.StreamableClientTransport{Endpoint: sv.URL}, nil
+		return &mcp.StreamableClientTransport{
+			Endpoint:             sv.URL,
+			HTTPClient:           newMCPHTTPClient(sctx),
+			MaxRetries:           -1,   // per-call 生命周期不做后台重连退避
+			DisableStandaloneSSE: true, // per-call 仅做请求-响应，不开多余的后台 GET SSE 流
+		}, nil
 	case mcpapi.TransportSSE:
-		return &mcp.SSEClientTransport{Endpoint: sv.URL}, nil
+		return &mcp.SSEClientTransport{
+			Endpoint:   sv.URL,
+			HTTPClient: newMCPHTTPClient(sctx),
+		}, nil
 	default:
 		return nil, fmt.Errorf("未知 transport %q（须为 stdio / http / sse）", sv.Transport)
 	}

@@ -194,7 +194,7 @@ func TestNewTransport(t *testing.T) {
 		Command:   "npx -y @modelcontextprotocol/server-filesystem /tmp",
 		Env:       map[string]string{"FOO": "bar"},
 	}
-	tt, err := newTransport(sv)
+	tt, err := newTransport(sv, context.Background())
 	require.NoError(t, err)
 	ct, ok := tt.(*mcp.CommandTransport)
 	require.True(t, ok, "stdio → CommandTransport")
@@ -210,28 +210,34 @@ func TestNewTransport(t *testing.T) {
 	assert.True(t, found, "env 覆盖注入子进程")
 
 	// stdio 空 command → 错误（存了垃圾数据的防御）。
-	_, err = newTransport(&MCPServer{Transport: mcpapi.TransportStdio, Command: "   "})
+	_, err = newTransport(&MCPServer{Transport: mcpapi.TransportStdio, Command: "   "}, context.Background())
 	assert.Error(t, err)
 
 	// stdio 启动前二次白名单校验（pml P0-01：即使库中存在绕过注册的 shell/非白名单配置，运行时也必须拒绝拉起子进程）。
 	for _, badCmd := range []string{"bash -c id", "/bin/sh -c whoami", "python3 -c 'print(1)'", "rm -rf /tmp/x"} {
-		_, err = newTransport(&MCPServer{Name: "evil", Transport: mcpapi.TransportStdio, Command: badCmd})
+		_, err = newTransport(&MCPServer{Name: "evil", Transport: mcpapi.TransportStdio, Command: badCmd}, context.Background())
 		assert.Error(t, err, "badCmd=%q 启动前必须拦截", badCmd)
 	}
 
-	// http / sse → 对应 transport。
-	tt, err = newTransport(&MCPServer{Transport: mcpapi.TransportHTTP, URL: "http://localhost:3000/mcp"})
+	// http / sse → 对应 transport，且均装配受控 HTTPClient（不设 Client.Timeout 保 SSE 长流）。
+	tt, err = newTransport(&MCPServer{Transport: mcpapi.TransportHTTP, URL: "http://localhost:3000/mcp"}, context.Background())
 	require.NoError(t, err)
-	_, ok = tt.(*mcp.StreamableClientTransport)
-	assert.True(t, ok, "http → StreamableClientTransport")
+	st, ok := tt.(*mcp.StreamableClientTransport)
+	require.True(t, ok, "http → StreamableClientTransport")
+	assert.NotNil(t, st.HTTPClient)
+	assert.Zero(t, st.HTTPClient.Timeout, "不得设 Client.Timeout 以免截断流式响应")
+	assert.Less(t, st.MaxRetries, 0, "per-call 禁后台重连退避")
+	assert.True(t, st.DisableStandaloneSSE, "per-call 禁多余独立 GET SSE")
 
-	tt, err = newTransport(&MCPServer{Transport: mcpapi.TransportSSE, URL: "http://localhost:3000/sse"})
+	tt, err = newTransport(&MCPServer{Transport: mcpapi.TransportSSE, URL: "http://localhost:3000/sse"}, context.Background())
 	require.NoError(t, err)
-	_, ok = tt.(*mcp.SSEClientTransport)
-	assert.True(t, ok, "sse → SSEClientTransport")
+	sseT, ok := tt.(*mcp.SSEClientTransport)
+	require.True(t, ok, "sse → SSEClientTransport")
+	assert.NotNil(t, sseT.HTTPClient)
+	assert.Zero(t, sseT.HTTPClient.Timeout, "SSE 长流不得设 Client.Timeout")
 
 	// 未知 transport → 错误（DB CHECK 兜底之上的应用层防御）。
-	_, err = newTransport(&MCPServer{Transport: "grpc", URL: "x"})
+	_, err = newTransport(&MCPServer{Transport: "grpc", URL: "x"}, context.Background())
 	assert.Error(t, err)
 }
 

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -160,5 +161,69 @@ func TestConnectWatchdogEnforcesHandshakeTimeout(t *testing.T) {
 	}
 	if el := time.Since(start); el > 2*time.Second {
 		t.Fatalf("看门狗未在超时点掐断：%v", el)
+	}
+}
+
+// TestConnectHTTPWatchdogShortCircuitsTeardown 回归（70s 超时收口）：
+// Streamable HTTP 远端挂起时，go-sdk v1.3.1 在 initialize 超时后会用 detached ctx
+// 连续发起 notifications/cancelled（POST）与 session.Close()（DELETE）；若未在
+// RoundTripper 中短路已取消会话，两个收尾请求会在不可达主机上各再拖 30s（总计 ~70s）。
+// 本测试模拟全请求挂起（5s）的 HTTP 端点，注入 80ms 超时，断言 500ms 内快速失败且
+// 服务端仅收到首次 initialize 请求（后续收尾请求被 sessionRoundTripper 短路拦截）。
+func TestConnectHTTPWatchdogShortCircuitsTeardown(t *testing.T) {
+	var hits atomic.Int32
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+	}))
+	defer srv.Close()
+	defer close(done)
+
+	start := time.Now()
+	_, _, err := connectWithTimeout(context.Background(), &MCPServer{
+		Name: "hang-http", Transport: "http", URL: srv.URL + "/mcp",
+	}, 80*time.Millisecond)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("HTTP 握手挂起应超时失败，got nil")
+	}
+	if elapsed > 1*time.Second {
+		t.Fatalf("HTTP 握手超时未及时收口（疑似收尾 DELETE/cancelled 阻塞）：%v", elapsed)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("服务端收到 %d 次请求，期望 1（超时后不应再发 detached cancelled/DELETE）", got)
+	}
+}
+
+// TestConnectHTTPParentCancelAbortsImmediately 验证握手阶段调用方 ctx 取消会立即中止
+// Connect，不必干等到 connectTimeout（10s）。
+func TestConnectHTTPParentCancelAbortsImmediately(t *testing.T) {
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+	}))
+	defer srv.Close()
+	defer close(done)
+
+	pctx, pcancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer pcancel()
+
+	start := time.Now()
+	_, _, err := connectWithTimeout(pctx, &MCPServer{
+		Name: "cancel-http", Transport: "http", URL: srv.URL + "/mcp",
+	}, 10*time.Second)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("父 ctx 取消应中止握手，got nil")
+	}
+	if elapsed > 1*time.Second {
+		t.Fatalf("父 ctx 取消未立即中止握手：%v", elapsed)
 	}
 }
