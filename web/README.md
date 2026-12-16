@@ -71,6 +71,8 @@ web/
     │   ├── auth.ts          # Auth 模块 API 层：登录/注册/注销/me（cookie 会话，token 不经前端）
     │   ├── provider.ts      # Provider 模块 API 层：类型 + 请求方法（对齐后端 api 契约，唯一事实源）
     │   ├── mcp.ts           # MCP 模块 API 层：类型 + server CRUD/发现/实调（agent.ts 另含工具绑定）
+    │   ├── skills.ts        # Skills 模块 API 层：Skill 摘要/详情/保存类型、命名正则常量与 CRUD
+    │   ├── guardrail.ts     # Guardrail 模块 API 层：权限组、规则链、干跑试算与证据查询
     │   └── workflow.ts      # Workflow 模块 API 层：类型 + 列表/创建/删除/发布/停用/详情/更新（PUT 不带 type）
     └── views/
         ├── auth/
@@ -78,6 +80,13 @@ web/
         │   └── RegisterView.vue  # 注册页（注册成功即自动登录进入）
         ├── provider/ProviderList.vue
         ├── mcp/McpServerList.vue
+        ├── skills/
+        │   ├── SkillList.vue              # 技能库列表：slug / 描述 / 版本号 / 启停 / 删除（HifyTable 偏移分页）
+        │   └── SkillEditorDialog.vue      # Skill 编辑器弹窗：编辑/分栏/预览三模式（mdRender 净化）与版本号反馈
+        ├── guardrail/
+        │   ├── PermissionGroupList.vue       # 安全护栏权限组列表：safety_mode 语义徽标 / 规则数 / 试算入口
+        │   ├── GuardrailRuleEditorDialog.vue # 规则优先级表格编辑器 + 网络运维只读护栏模板
+        │   └── GuardrailEvaluateDialog.vue   # 护栏干跑试算器弹窗（只读无副作用调用 /evaluate）
         ├── agent/AgentList.vue
         ├── chat/ChatView.vue
         ├── workflow/

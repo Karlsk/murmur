@@ -1,6 +1,6 @@
 # Swarm Phase 1 实现 spec 10：前端——Skill 技能库与安全护栏/权限组管理页
 
-> **状态**：待实施 ｜ **端**：前端（Vue 3 + TS + Element Plus） ｜ **预估**：1.5 人天  
+> **状态**：已实施 ｜ **端**：前端（Vue 3 + TS + Element Plus） ｜ **预估**：1.5 人天
 > **上位契约**：[api_contract.md](./api_contract.md)（§1.1 / §1.3）、`web/README.md`（设计系统 `--hf-*` 语义 token、零硬编码色值）  
 > **前置依赖**：spec 02、spec 04  
 > **迁移假设**：零迁移（纯前端交付，禁触 `internal/` 与 `migrations/`）
