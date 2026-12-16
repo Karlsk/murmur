@@ -40,6 +40,18 @@ const routes: RouteRecordRaw[] = [
     meta: { title: 'MCP 服务' },
   },
   {
+    path: '/skills',
+    name: 'skills',
+    component: () => import('@/views/skills/SkillList.vue'),
+    meta: { title: '技能库' },
+  },
+  {
+    path: '/guardrails',
+    name: 'guardrails',
+    component: () => import('@/views/guardrail/PermissionGroupList.vue'),
+    meta: { title: '安全护栏' },
+  },
+  {
     path: '/agent',
     name: 'agent',
     component: () => import('@/views/agent/AgentList.vue'),

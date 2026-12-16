@@ -27,6 +27,14 @@
           <el-icon><Monitor /></el-icon>
           <template #title>MCP 服务</template>
         </el-menu-item>
+        <el-menu-item index="/skills">
+          <el-icon><Notebook /></el-icon>
+          <template #title>技能库</template>
+        </el-menu-item>
+        <el-menu-item index="/guardrails">
+          <el-icon><Lock /></el-icon>
+          <template #title>安全护栏</template>
+        </el-menu-item>
         <el-menu-item index="/agent">
           <el-icon><User /></el-icon>
           <template #title>Agent 管理</template>
@@ -108,6 +116,9 @@ import {
   Document,
   Expand,
   Fold,
+  Lock,
+  Monitor,
+  Notebook,
   Setting,
   SwitchButton,
   User,
