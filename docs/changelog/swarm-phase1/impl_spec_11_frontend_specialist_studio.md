@@ -1,6 +1,6 @@
 # Swarm Phase 1 实现 spec 11：前端——统一专家 Agent 库配置与单专家独立试跑台
 
-> **状态**：待实施 ｜ **端**：前端（Vue 3 + TS + Element Plus） ｜ **预估**：2 人天  
+> **状态**：已实施 ｜ **端**：前端（Vue 3 + TS + Element Plus） ｜ **预估**：2 人天
 > **上位契约**：[api_contract.md](./api_contract.md)（§1.2 / §2.1）、spec 03 & spec 05 契约  
 > **前置依赖**：spec 03、spec 05、spec 10  
 > **迁移假设**：零迁移（纯前端交付）

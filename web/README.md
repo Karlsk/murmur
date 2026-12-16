@@ -87,7 +87,11 @@ web/
         │   ├── PermissionGroupList.vue       # 安全护栏权限组列表：safety_mode 语义徽标 / 规则数 / 试算入口
         │   ├── GuardrailRuleEditorDialog.vue # 规则优先级表格编辑器 + 网络运维只读护栏模板
         │   └── GuardrailEvaluateDialog.vue   # 护栏干跑试算器弹窗（只读无副作用调用 /evaluate）
-        ├── agent/AgentList.vue
+        ├── agent/
+        │   ├── AgentList.vue              # 专家 Agent 库列表：角色筛选 Tab / 能力授权徽标 / 护栏组 / 试跑与历史入口
+        │   ├── AgentFormDrawer.vue        # 专家配置抽屉：三 Tab（基础与专长 / 能力授权 / 安全与预算）+ 有效权限摘要
+        │   ├── AgentTestDialog.vue        # 单专家独立试跑台：排障试跑 + 按 seq 折叠事件瀑布流 + 可点击 evidence_id
+        │   └── AgentTraceDrawer.vue       # 试跑历史游标分页抽屉 + Trace 详情 + 不可变原始证据侧滑抽屉
         ├── chat/ChatView.vue
         ├── workflow/
         │   ├── WorkflowList.vue       # 工作流列表：三态 tag / 查看编辑入口 / 删除 / 发布停用（HifyTable 偏移分页）
